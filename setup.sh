@@ -98,7 +98,26 @@ echo "[*] Installing Python packages from requirements.txt..."
 "$VENV_DIR/bin/pip" install --upgrade pip --quiet
 "$VENV_DIR/bin/pip" install -r "$SCRIPT_DIR/requirements.txt" --quiet
 
-# 6. Ensure launcher permissions
+# 6. Compile native ntsc-rs C VHS engine (optional fast analog post-processor)
+if [ -f "$SCRIPT_DIR/src/native/ntsc_vhs.c" ]; then
+    mkdir -p "$SCRIPT_DIR/bin"
+    NTSC_BUILT=false
+    for cc_cmd in gcc clang cc; do
+        if command -v "$cc_cmd" &>/dev/null; then
+            if "$cc_cmd" -std=c11 -O3 -ffast-math -fopenmp "$SCRIPT_DIR/src/native/ntsc_vhs.c" -lm -o "$SCRIPT_DIR/bin/ntsc_vhs" 2>/dev/null || \
+               "$cc_cmd" -std=c11 -O3 -ffast-math "$SCRIPT_DIR/src/native/ntsc_vhs.c" -lm -o "$SCRIPT_DIR/bin/ntsc_vhs" 2>/dev/null; then
+                NTSC_BUILT=true
+                echo -e "${GREEN}[+] Compiled native VHS DSP utility:${RESET} bin/ntsc_vhs ($cc_cmd)"
+                break
+            fi
+        fi
+    done
+    if [ "$NTSC_BUILT" = false ]; then
+        echo -e "${YELLOW}[!] Note: No C compiler found for bin/ntsc_vhs (fallback VHS overlay will be used).${RESET}"
+    fi
+fi
+
+# 7. Ensure launcher permissions
 chmod +x "$SCRIPT_DIR/musicvid"
 
 echo

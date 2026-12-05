@@ -6,6 +6,17 @@ import argparse
 import os
 import sys
 from .config import load_config
+from .bottom_visualizers import normalize_bottom_bar_mode
+
+
+def normalize_overlay_style(style):
+    """Normalizes CLI or config overlay style aliases to canonical names."""
+    os_lower = str(style).lower()
+    if os_lower in ("cinematic_letterbox", "letterbox", "cinema", "cinematic"):
+        return "cinematic_letterbox"
+    if os_lower in ("curved_visor", "visor"):
+        return "curved_visor"
+    return "corners"
 
 
 def parse_args(argv=None):
@@ -42,6 +53,11 @@ def parse_args(argv=None):
         help="Path to .musicvid.json project file (load or save destination)",
     )
     parser.add_argument(
+        "-story", "--story",
+        default=None,
+        help="Path to Story YAML file or story outline",
+    )
+    parser.add_argument(
         "-seed", "--seed",
         type=int,
         default=None,
@@ -73,6 +89,11 @@ def parse_args(argv=None):
 
     # Themes and aesthetics
     parser.add_argument(
+        "-title", "--title",
+        default=None,
+        help="Optional track title displayed on procedural labels (e.g. turntable record label)",
+    )
+    parser.add_argument(
         "-genre", "--genre",
         default=None,
         help="Music genre (e.g. dnb, synthwave, classical, rock, hiphop)",
@@ -80,14 +101,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "-themes", "--themes",
         default=None,
-        help="Comma-separated list of visual themes (e.g. space, spaceships, trippy, synthwave, vector_arcade, prismatic, quantum, landscape, backrooms, op_art, doom, story)",
-    )
-    parser.add_argument(
-        "-story", "--story",
-        nargs="?",
-        const="",
-        default=None,
-        help="Continuous 3D story mode ('', 'traveller', 'cyber', 'crystal', 'strike')",
+        help="Comma-separated list of visual themes (e.g. space, spaceships, trippy, synthwave, vector_arcade, prismatic, quantum, landscape, backrooms, op_art, doom, spectrum_city, note_highway, turntable, wipeout_circuit, glider_recon, mainframe_vault, modular_rack)",
     )
     parser.add_argument(
         "-palette", "--palette",
@@ -149,6 +163,21 @@ def parse_args(argv=None):
         "-nohud", "--nohud",
         action="store_true",
         help="Disable telemetry HUD and section marker overlays",
+    )
+    parser.add_argument(
+        "-overlay-style", "--overlay-style",
+        "-overlay-layout", "--overlay-layout",
+        dest="overlay_style",
+        default=None,
+        choices=["corners", "curved_visor", "cinematic_letterbox", "letterbox", "cinema", "cinematic"],
+        help="Overlay layout style: 'corners' (classic 4-corner HUD), 'curved_visor' (pilot helmet curved visor HUD), or 'cinematic_letterbox' (anamorphic cinema letterbox bars with telemetry outside 3D art)",
+    )
+    parser.add_argument(
+        "-bottom-bar", "--bottom-bar",
+        dest="bottom_bar",
+        default=None,
+        choices=["cycle", "waveform", "spectrum", "piano_roll", "musical_score", "stereo_vu"],
+        help="Bottom letterbox visualizer mode: 'cycle' (default: rotates waveform, FFT spectrum, horizontal MIDI piano roll, scrolling musical score, and stereo LED/VU meters across cuts) or lock to a single mode",
     )
     parser.add_argument(
         "-cache-dir", "--cache-dir",
@@ -246,12 +275,18 @@ def parse_args(argv=None):
     normalized_themes = []
     for t in raw_themes:
         tl = t.lower()
-        if any(k in tl for k in ("story", "descent", "orbital_descent", "traveller")):
-            norm = "story"
-        elif any(k in tl for k in ("backrooms", "backroom", "liminal", "vhs", "found_footage", "yellow_rooms")):
+        if any(k in tl for k in ("backrooms", "backroom", "liminal", "vhs", "found_footage", "yellow_rooms")):
             norm = "backrooms"
         elif any(k in tl for k in ("doom", "e1m1", "hell", "nukage", "idtech", "techbase", "demon")):
             norm = "doom"
+        elif any(k in tl for k in ("wipeout", "ag_racer", "antigrav", "maglev", "fzero", "circuit")):
+            norm = "wipeout_circuit"
+        elif any(k in tl for k in ("glider_recon", "glider", "wireframe_city", "tactical_recon", "vector_recon", "nose_view", "recon")):
+            norm = "glider_recon"
+        elif any(k in tl for k in ("mainframe_vault", "mainframe", "supercomputer", "server_vault", "datacenter", "cm2", "connection_machine")):
+            norm = "mainframe_vault"
+        elif any(k in tl for k in ("modular_rack", "modular", "eurorack", "sampler", "patchbay", "synth_rack", "studio_rack")):
+            norm = "modular_rack"
         elif any(k in tl for k in ("op_art", "opart", "grid_tunnel", "insanity", "geometry_insanity", "bw_grid", "optical", "grid")):
             norm = "op_art"
         elif any(k in tl for k in ("trippy", "psychedelic", "acid", "kaleidoscope", "mandala", "vortex")):
@@ -260,6 +295,12 @@ def parse_args(argv=None):
             norm = "synthwave"
         elif any(k in tl for k in ("arcade", "vector", "battlezone", "tempest", "crt", "phosphor", "retro")):
             norm = "vector_arcade"
+        elif any(k in tl for k in ("spectrum_city", "cityscape", "monolith", "megalopolis", "equalizer_city")):
+            norm = "spectrum_city"
+        elif any(k in tl for k in ("note_highway", "highway", "synthwave_highway", "guitar_hero", "laser_track", "notetrack")):
+            norm = "note_highway"
+        elif any(k in tl for k in ("turntable", "vinyl", "record_player", "record")):
+            norm = "turntable"
         elif any(k in tl for k in ("prismatic", "bismuth", "crystal", "quartz", "gem", "gemstone", "hopper")):
             norm = "prismatic"
         elif any(k in tl for k in ("quantum", "collider", "particle", "subatomic", "atom", "lorentz")):
@@ -278,7 +319,16 @@ def parse_args(argv=None):
             normalized_themes.append(norm)
 
     args.theme_list = normalized_themes or ["space"]
-    if "story" in args.theme_list and args.story is None:
-        args.story = ""
+
+    args.overlay_style_explicit = args.overlay_style is not None
+    if args.overlay_style is None:
+        args.overlay_style = str(cfg.get("overlays", {}).get("style", "corners"))
+
+    args.overlay_style = normalize_overlay_style(args.overlay_style)
+
+    args.bottom_bar_explicit = args.bottom_bar is not None
+    if args.bottom_bar is None:
+        args.bottom_bar = str(cfg.get("overlays", {}).get("bottom_bar", "cycle"))
+    args.bottom_bar = normalize_bottom_bar_mode(args.bottom_bar)
 
     return args

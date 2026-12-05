@@ -7,6 +7,7 @@ SysEx / section markers (full SysEx span or 1/2 SysEx span), with no reversing o
 
 import os
 import json
+import math
 import random
 from .video_source import slugify
 
@@ -22,124 +23,8 @@ BLENDER_FX_POOL = [
     "volumetric_shafts",  # Volumetric/Atmospheric: Volumetric Light Shafts (CompositorNodeGlare Sun Beams)
 ]
 
-STORY_PRESETS = {
-    "traveller": ["starfield", "space", "landscape", "tanks", "space_battle", "trippy"],
-    "backrooms": ["starfield", "space", "landscape", "tanks", "backrooms", "trippy"],
-    "liminal":   ["space", "landscape", "backrooms", "synthwave", "space_battle", "trippy"],
-    "cyber":     ["starfield", "space", "synthwave", "tanks", "space_battle", "trippy"],
-    "crystal":   ["starfield", "space", "landscape", "prismatic", "quantum", "trippy"],
-    "strike":    ["spaceships", "space", "landscape", "tanks", "synthwave", "space_battle"],
-    "doom":      ["space", "landscape", "doom", "tanks", "doom", "trippy"],
-    "op_art":    ["starfield", "op_art", "synthwave", "op_art", "trippy", "quantum"],
-}
-
-def normalize_story_chapter(name):
-    """Normalizes a chapter keyword into one of the canonical continuous-world chapter types."""
-    n = str(name or "").strip().lower()
-    if n in ("backrooms", "backroom", "liminal", "vhs", "found_footage", "yellow_rooms"):
-        return "backrooms"
-    if n in ("doom", "e1m1", "hell", "nukage", "idtech", "techbase", "demon"):
-        return "doom"
-    if n in ("op_art", "opart", "grid_tunnel", "insanity", "geometry_insanity", "bw_grid", "optical", "grid"):
-        return "op_art"
-    if n in ("starfield", "starfield_warp", "warp", "hyperspace"):
-        return "starfield"
-    if n in ("space", "orbit", "planet", "descent", "orbital_descent"):
-        return "space"
-    if n in ("landscape", "terrain", "canyon", "surface", "mountains"):
-        return "landscape"
-    if n in ("tanks", "tank", "ground_war", "surface_war", "battlezone", "war"):
-        return "tanks"
-    if n in ("space_battle", "vector_arcade", "arcade", "dogfight", "battle"):
-        return "space_battle"
-    if n in ("trippy", "heaven", "mandala", "ascension", "psychedelic"):
-        return "trippy"
-    if n in ("synthwave", "cyber", "outrun", "city", "neon_grid"):
-        return "synthwave"
-    if n in ("prismatic", "crystal", "bismuth", "quartz"):
-        return "prismatic"
-    if n in ("quantum", "collider", "subatomic"):
-        return "quantum"
-    if n in ("spaceships", "fleet", "ships", "fighter"):
-        return "spaceships"
-    return "landscape"
-
-def generate_midi_story_chapters(seed=42):
-    """
-    Procedurally generates a unique 6-act multi-altitude story sequence deterministically from the MIDI seed.
-    Follows a cohesive narrative grammar:
-      Act 1 (Deep Space Opening) -> Act 2 (Orbital Descent) -> Act 3 (Planet Exploration)
-      -> Act 4 (Surface Crisis / War / Liminal Glitch) -> Act 5 (Climax / Backrooms / Orbital Battle) -> Act 6 (Finale)
-    """
-    rng = random.Random(int(seed or 42) * 31337 + 17)
-    act1 = rng.choice(["starfield", "spaceships", "quantum"])
-    act2 = "space"
-    act3 = rng.choice(["landscape", "synthwave", "prismatic"])
-
-    # Narrative branch for Acts 4 & 5:
-    # Branch A: Surface Tank War -> No-Clip into Backrooms (Analog VHS Found Footage)
-    # Branch B: Surface Tank War -> Climb to Orbital Space Battle
-    # Branch C: No-Clip into Backrooms -> Escape into Surface Tank War or Orbital Space Battle
-    branch = rng.random()
-    if branch < 0.42:
-        act4 = "tanks"
-        act5 = "backrooms"
-    elif branch < 0.76:
-        act4 = "tanks"
-        act5 = "space_battle"
-    else:
-        act4 = "backrooms"
-        act5 = rng.choice(["space_battle", "tanks"])
-
-    act6 = rng.choice(["trippy", "trippy", "starfield", "spaceships"])
-    if act6 == act5 or act6 == act1:
-        act6 = "trippy"
-    return [act1, act2, act3, act4, act5, act6]
-
-def resolve_story_chapters(story_arg, seed=42):
-    """
-    Resolves -story argument into an ordered list of continuous 3D world chapters.
-    Supports:
-      - "" / "random" / "auto": Procedurally generates a unique 6-act story from the MIDI file's seed
-      - Named presets: "traveller", "backrooms", "liminal", "cyber", "crystal", "strike"
-      - JSON manifest path (containing {"chapters": [...]} or {"acts": [...]})
-      - Comma- or hyphen-separated chapter list (e.g. "starfield,space,landscape,tanks,backrooms,trippy")
-    """
-    if story_arg is None:
-        return None
-    s = str(story_arg).strip()
-    sl = s.lower()
-    if not s or sl in ("random", "auto", "midi", "story"):
-        return generate_midi_story_chapters(seed)
-    if sl in ("traveller", "traveler", "default", "descent", "orbital_descent"):
-        return list(STORY_PRESETS["traveller"])
-    if sl in STORY_PRESETS:
-        return list(STORY_PRESETS[sl])
-    if os.path.isfile(s):
-        try:
-            with open(s, "r") as f:
-                data = json.load(f)
-            raw_list = data.get("chapters") or data.get("acts") or data.get("themes") or []
-            if isinstance(raw_list, list) and raw_list:
-                chapters = []
-                for item in raw_list:
-                    if isinstance(item, dict):
-                        chapters.append(normalize_story_chapter(item.get("theme") or item.get("chapter") or "landscape"))
-                    else:
-                        chapters.append(normalize_story_chapter(item))
-                if chapters:
-                    return chapters
-        except Exception:
-            pass
-    if "," in sl or "-" in sl:
-        sep = "," if "," in sl else "-"
-        parts = [normalize_story_chapter(p) for p in sl.split(sep) if p.strip()]
-        if parts:
-            return parts
-    return list(STORY_PRESETS["traveller"])
-
 class CutScheduler:
-    def __init__(self, themes, measure_cuts, total_duration, seed=None, section_markers=None, fps=30, story=None):
+    def __init__(self, themes, measure_cuts, total_duration, seed=None, section_markers=None, fps=30):
         self.themes = [slugify(t) for t in (themes or ["space"])]
         if not self.themes:
             self.themes = ["space"]
@@ -149,10 +34,6 @@ class CutScheduler:
         self.rng = random.Random(self.seed)
         self.section_markers = sorted([m for m in (section_markers or []) if m[0] < total_duration], key=lambda x: x[0])
         self.fps = fps or 30
-        if story is None and any(t.startswith("story") for t in self.themes):
-            story = ""
-        self.story = story
-        self.story_chapters = resolve_story_chapters(self.story, seed=self.seed) if self.story is not None else None
 
     def generate_timeline(self):
         # 1. Determine segment transition times:
@@ -234,28 +115,18 @@ class CutScheduler:
 
             # Assign theme and a unique clip_index per segment so no segment is ever repeated
             unique_clip_index = i + 1
-            if self.story_chapters:
-                assigned_theme = "story_" + "-".join(self.story_chapters)
+            assigned_theme = self.themes[i % len(self.themes)]
+            # Segments with the starfield warp acceleration clip, backrooms VHS, doom, op_art, or EEVEE neon themes explicitly use bloom_glare FX
+            is_warp_clip = (assigned_theme in ("starfield_warp", "backrooms", "doom", "op_art", "wipeout_circuit", "glider_recon", "mainframe_vault", "modular_rack")) or (assigned_theme == "space" and (unique_clip_index % 6 == 5))
+            if is_warp_clip:
                 assigned_blender_fx = "bloom_glare"
-                should_jump = False
-                tau_mid = 0.5 * (tau_start + tau_end)
-                ch_idx = min(len(self.story_chapters) - 1, int(tau_mid * len(self.story_chapters)))
-                active_ch = self.story_chapters[ch_idx].upper()
-                cam_names = ["CAM-1: CHASE", "CAM-2: COCKPIT", "CAM-3: WING", "CAM-4: ACTION"]
-                cam_lbl = "VHS-CAM: REC" if active_ch == "BACKROOMS" else cam_names[(unique_clip_index - 1) % len(cam_names)]
-                section_label = f"ACT {ch_idx + 1} [{active_ch}] // {cam_lbl}"
-                is_section_start = True
+                if "bloom_glare" in fx_candidates:
+                    fx_candidates.remove("bloom_glare")
+            elif assigned_theme == "turntable":
+                assigned_blender_fx = "none"
             else:
-                assigned_theme = self.themes[i % len(self.themes)]
-                # Segments with the starfield warp acceleration clip, backrooms VHS, doom, or op_art explicitly use bloom_glare FX
-                is_warp_clip = (assigned_theme in ("starfield_warp", "backrooms", "doom", "op_art")) or (assigned_theme == "space" and (unique_clip_index % 6 == 5))
-                if is_warp_clip:
-                    assigned_blender_fx = "bloom_glare"
-                    if "bloom_glare" in fx_candidates:
-                        fx_candidates.remove("bloom_glare")
-                else:
-                    assigned_blender_fx = fx_candidates.pop() if (i in chosen_seg_indices and fx_candidates) else "none"
-                should_jump = (self.rng.random() < 0.30)
+                assigned_blender_fx = fx_candidates.pop() if (i in chosen_seg_indices and fx_candidates) else "none"
+            should_jump = (self.rng.random() < 0.30)
 
             camera = "static"
             speed = 1.0
@@ -334,12 +205,7 @@ class CutScheduler:
 
     @staticmethod
     def ensure_unique_blender_fx(timeline, seed=42):
-        """Ensures each Blender FX in BLENDER_FX_POOL is used at most once across timeline (except in continuous story mode)."""
-        if any(str(seg.get("theme", "")).startswith("story") for seg in timeline):
-            for seg in timeline:
-                if not seg.get("blender_fx") or seg.get("blender_fx") == "none":
-                    seg["blender_fx"] = "bloom_glare"
-            return timeline
+        """Ensures each Blender FX in BLENDER_FX_POOL is used at most once across timeline."""
         rng_fx = random.Random(seed)
         used = set()
         need_assign = []
@@ -361,12 +227,124 @@ class CutScheduler:
         return timeline
 
     @staticmethod
+    def is_wireframe_flash_eligible(theme_str, section_label=""):
+        """Checks if a theme is eligible for wireframe flashes ('doom' or 'backrooms')."""
+        t = str(theme_str or "").lower()
+        if any(k in t for k in ("doom", "e1m1", "hell", "nukage", "idtech", "techbase", "demon")):
+            return True
+        if any(k in t for k in ("backrooms", "backroom", "liminal", "vhs", "found_footage", "yellow_rooms")):
+            return True
+        return False
+
+    @staticmethod
+    def schedule_wireframe_flashes(timeline, midi_analysis=None, loud_peaks=None, fps=30, seed=42):
+        """
+        Assigns randomized, music-synchronized ~1-second wireframe flashes to eligible 'doom'
+        and 'backrooms' segments, strictly rate-limited to at most once per minute (>= 60.0s cooldown).
+        """
+        rng = random.Random(int(seed or 42) * 54321 + 999)
+        fps = max(1, int(fps or 30))
+
+        # Collect candidate musical timestamps across the entire piece
+        music_candidates = set()
+        if midi_analysis:
+            # Measure / phrase boundaries
+            for mc in getattr(midi_analysis, "measure_cuts", []) or []:
+                music_candidates.add(round(float(mc), 3))
+            # Cymbal crashes
+            for cr in getattr(midi_analysis, "crashes", []) or []:
+                c_time = cr[0] if isinstance(cr, (tuple, list)) else cr
+                music_candidates.add(round(float(c_time), 3))
+            # Section markers
+            for sm in getattr(midi_analysis, "section_markers", []) or []:
+                sm_time = sm[0] if isinstance(sm, (tuple, list)) else sm
+                music_candidates.add(round(float(sm_time), 3))
+            # Major kicks
+            for k in getattr(midi_analysis, "kicks", []) or []:
+                k_time = k[0] if isinstance(k, (tuple, list)) else k
+                music_candidates.add(round(float(k_time), 3))
+
+        if loud_peaks:
+            for lp in loud_peaks:
+                music_candidates.add(round(float(lp), 3))
+
+        sorted_music_times = sorted(list(music_candidates))
+
+        last_flash_time = -999.0
+        for seg in timeline:
+            theme_str = seg.get("theme", "")
+            sec_lbl = seg.get("section_label", "")
+            if not CutScheduler.is_wireframe_flash_eligible(theme_str, sec_lbl):
+                if "wireframe_flash" not in seg:
+                    seg["wireframe_flash"] = None
+                continue
+
+            seg_start = float(seg["start_time"])
+            seg_end = float(seg["end_time"])
+            seg_dur = float(seg["duration"])
+            total_f = max(15, int(round(seg_dur * fps)))
+
+            # If the entire segment is within 60s of the previous flash, skip
+            if seg_end - last_flash_time < 60.0:
+                if "wireframe_flash" not in seg:
+                    seg["wireframe_flash"] = None
+                continue
+
+            # Need at least 1.6s clip duration to fit ~1s flash cleanly
+            if seg_dur < 1.6:
+                if "wireframe_flash" not in seg:
+                    seg["wireframe_flash"] = None
+                continue
+
+            # Earliest eligible time in this segment:
+            earliest_t = max(seg_start + 0.4, last_flash_time + 60.0)
+            latest_t = seg_end - 1.1
+
+            if earliest_t > latest_t:
+                if "wireframe_flash" not in seg:
+                    seg["wireframe_flash"] = None
+                continue
+
+            # Find candidate musical hit times in [earliest_t, latest_t]
+            seg_hits = [t for t in sorted_music_times if earliest_t <= t <= latest_t]
+
+            # Trigger probability: ~85% when cooldown allows
+            if rng.random() > 0.88:
+                if "wireframe_flash" not in seg:
+                    seg["wireframe_flash"] = None
+                continue
+
+            if seg_hits:
+                # Pick a random candidate from musical hits (favoring crashes/peaks/downbeats)
+                chosen_t = rng.choice(seg_hits)
+            else:
+                # Fallback: align to beat grid or mid-segment if no explicit midi events in range
+                bpm = getattr(midi_analysis, "bpm", 120.0) or 120.0
+                beat_sec = 60.0 / max(30.0, float(bpm))
+                k_beats = math.ceil((earliest_t - seg_start) / beat_sec)
+                candidate_t = seg_start + k_beats * beat_sec
+                if candidate_t <= latest_t:
+                    chosen_t = round(candidate_t, 3)
+                else:
+                    chosen_t = round(earliest_t, 3)
+
+            rel_start = chosen_t - seg_start
+            f_dur = max(15, int(round(fps * 1.0)))
+            f_start = max(1, min(total_f - f_dur, int(round(rel_start * fps)) + 1))
+            f_end = min(total_f, f_start + f_dur)
+
+            seg["wireframe_flash"] = [f_start, f_end]
+            last_flash_time = chosen_t
+
+        return timeline
+
+    @staticmethod
     def save_project(project_path, metadata, timeline):
         """Exports timeline and project settings to .musicvid.json."""
         os.makedirs(os.path.dirname(os.path.abspath(project_path)), exist_ok=True)
         clean_timeline = []
         for seg in timeline:
-            clean_timeline.append({
+            entry = {
                 "theme": seg["theme"],
                 "clip_index": seg["clip_index"],
                 "start_time": round(seg["start_time"], 3),
@@ -389,7 +367,11 @@ class CutScheduler:
                 "piano_corner": seg.get("piano_corner", ""),
                 "overlay_windows": seg.get("overlay_windows", []),
                 "blender_fx": seg.get("blender_fx", "none"),
-            })
+                "wireframe_flash": seg.get("wireframe_flash", None),
+            }
+            if seg.get("scene_meta") is not None:
+                entry["scene_meta"] = seg["scene_meta"]
+            clean_timeline.append(entry)
 
         data = {
             "version": "1.0",

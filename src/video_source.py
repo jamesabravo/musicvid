@@ -5,12 +5,13 @@ Exclusively renders procedural 3D clips via headless Blender (no internet downlo
 Manages cache storage in ~/.cache/musicvid/ and exact segment duration rendering.
 """
 
+import hashlib
 import os
 import re
 import shutil
-from .blender_generator import render_blender_clip, is_blender_available
+from .blender import render_blender_clip, is_blender_available
 
-CLIP_CACHE_VERSION = "v7"
+CLIP_CACHE_VERSION = "v20"
 
 def clear_cache_directory(cache_dir):
     """Deletes all cached video clips and subdirectories in cache_dir, returning (num_files_removed, total_bytes_freed)."""
@@ -39,19 +40,24 @@ def clear_cache_directory(cache_dir):
 
 def slugify(text):
     tl = text.strip().lower()
-    if tl.startswith("story") or tl in ("descent", "orbital_descent", "traveller"):
-        if ":" in tl:
-            suffix = tl.split(":", 1)[1]
-            return "story_" + re.sub(r'[^a-zA-Z0-9_-]', '-', suffix)
-        if tl.startswith("story_"):
-            return re.sub(r'[^a-zA-Z0-9_-]', '_', tl)
-        return "story"
     if any(k in tl for k in ("backrooms", "backroom", "liminal", "vhs", "found_footage", "yellow_rooms")):
         return "backrooms"
     if any(k in tl for k in ("doom", "e1m1", "hell", "nukage", "idtech", "techbase", "demon")):
         return "doom"
+    if any(k in tl for k in ("wipeout", "ag_racer", "antigrav", "maglev", "fzero", "circuit")):
+        return "wipeout_circuit"
+    if any(k in tl for k in ("glider_recon", "glider", "wireframe_city", "tactical_recon", "vector_recon", "nose_view", "recon")):
+        return "glider_recon"
+    if any(k in tl for k in ("mainframe_vault", "mainframe", "supercomputer", "server_vault", "datacenter", "cm2", "connection_machine")):
+        return "mainframe_vault"
+    if any(k in tl for k in ("modular_rack", "modular", "eurorack", "sampler", "patchbay", "synth_rack", "studio_rack")):
+        return "modular_rack"
     if any(k in tl for k in ("op_art", "opart", "grid_tunnel", "insanity", "geometry_insanity", "bw_grid", "optical", "grid")):
         return "op_art"
+    if any(k in tl for k in ("note_highway", "highway", "synthwave_highway", "guitar_hero", "laser_track", "notetrack")):
+        return "note_highway"
+    if any(k in tl for k in ("turntable", "vinyl", "record_player", "record")):
+        return "turntable"
     if any(k in tl for k in ("trippy", "psychedelic", "acid", "kaleidoscope", "mandala", "vortex")):
         return "trippy"
     if any(k in tl for k in ("synthwave", "outrun", "retrowave", "neon_grid", "cybergrid")):
@@ -93,7 +99,7 @@ class VideoSourceManager:
                 "  - Linux: sudo apt install blender (or flatpak install org.blender.Blender)"
             )
 
-    def get_or_create_clip_item(self, theme, index, duration=16.0, blender_fx="none", seed=None, fresh=None, tau_start=0.0, tau_end=1.0):
+    def get_or_create_clip_item(self, theme, index, duration=16.0, blender_fx="none", seed=None, fresh=None, tau_start=0.0, tau_end=1.0, wireframe_flash=None, midi_notes=None, turntable_meta=None, backrooms_meta=None, scene_meta=None):
         """Renders or retrieves a unique Blender 3D clip for the exact segment duration, resolution, and Blender FX."""
         is_fresh = self.fresh if fresh is None else fresh
         active_seed = self.seed if seed is None else int(seed or 0)
@@ -103,12 +109,42 @@ class VideoSourceManager:
 
         fx_tag = re.sub(r'[^a-zA-Z0-9_-]', '', str(blender_fx or "none").lower()) or "none"
         dur_tag = int(round(float(duration) * 10))
-        tau_tag = ""
-        if theme_slug.startswith("story"):
-            tau_tag = f"_t{int(round(float(tau_start) * 10000)):04d}_{int(round(float(tau_end) * 10000)):04d}"
-        clip_name = f"clip_{CLIP_CACHE_VERSION}_{theme_slug}_s{active_seed}_{self.width}x{self.height}_{self.fps}fps_idx{index}_{dur_tag}ds{tau_tag}_{fx_tag}.mp4"
+        wf_tag = f"_wf{int(wireframe_flash[0])}_{int(wireframe_flash[1])}" if wireframe_flash else ""
+        mn_tag = ""
+        if midi_notes is not None:
+            mn_hash = hashlib.sha1(repr(midi_notes).encode("utf-8")).hexdigest()[:8]
+            mn_tag = f"_mn{mn_hash}"
+        tt_tag = ""
+        if turntable_meta is not None:
+            tt_items = tuple(sorted((str(k), repr(v)) for k, v in turntable_meta.items()))
+            tt_hash = hashlib.sha1(repr(tt_items).encode("utf-8")).hexdigest()[:8]
+            tt_tag = f"_tt{tt_hash}"
+        br_tag = ""
+        if backrooms_meta is not None:
+            br_items = tuple(sorted((str(k), repr(v)) for k, v in backrooms_meta.items()))
+            br_hash = hashlib.sha1(repr(br_items).encode("utf-8")).hexdigest()[:8]
+            br_tag = f"_br{br_hash}"
+        sm_tag = ""
+        if scene_meta is not None:
+            sm_items = tuple(sorted((str(k), repr(v)) for k, v in scene_meta.items()))
+            sm_hash = hashlib.sha1(repr(sm_items).encode("utf-8")).hexdigest()[:8]
+            sm_tag = f"_sm{sm_hash}"
+        clip_name = f"clip_{CLIP_CACHE_VERSION}_{theme_slug}_s{active_seed}_{self.width}x{self.height}_{self.fps}fps_idx{index}_{dur_tag}ds_{fx_tag}{wf_tag}{mn_tag}{tt_tag}{br_tag}{sm_tag}.mp4"
         clip_path = os.path.join(theme_dir, clip_name)
-        if not is_fresh and os.path.exists(clip_path) and os.path.getsize(clip_path) > 1024:
+        if is_fresh:
+            # Also invalidate cached clips at other resolutions (e.g. 1920x1080 final clips when running -draft -fresh)
+            prefix = f"clip_{CLIP_CACHE_VERSION}_{theme_slug}_s{active_seed}_"
+            suffix_marker = f"_idx{index}_{dur_tag}ds_{fx_tag}{wf_tag}{mn_tag}{tt_tag}{br_tag}{sm_tag}.mp4"
+            try:
+                for fname in os.listdir(theme_dir):
+                    if fname.startswith(prefix) and fname.endswith(suffix_marker):
+                        try:
+                            os.remove(os.path.join(theme_dir, fname))
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+        elif os.path.exists(clip_path) and os.path.getsize(clip_path) > 1024:
             return {
                 "theme": theme_slug,
                 "clip_index": index,
@@ -128,7 +164,12 @@ class VideoSourceManager:
             blender_fx=fx_tag,
             seed=active_seed,
             tau_start=float(tau_start),
-            tau_end=float(tau_end)
+            tau_end=float(tau_end),
+            wireframe_flash=wireframe_flash,
+            midi_notes=midi_notes,
+            turntable_meta=turntable_meta,
+            backrooms_meta=backrooms_meta,
+            scene_meta=scene_meta,
         )
         return {
             "theme": theme_slug,

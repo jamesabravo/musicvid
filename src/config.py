@@ -113,6 +113,7 @@ DEFAULT_CONFIG = {
         "hud": {"enabled": True},
     },
     "overlays": {
+        "style": "cinematic_letterbox",  # Options: "cinematic_letterbox", "corners", "curved_visor"
         "planet_orbital": {
             "header": "[ HUD // NAV-ORBITAL INTERCEPT ]            SYS.STAT: __SYS_STAT__",
             "nav_log_title": "   NAVIGATION LOG & STATUS:",

@@ -9,10 +9,11 @@ venv/
 ENV/
 env/
 
-# Packaging
+# Packaging & compiled native helpers
 build/
 dist/
 *.egg-info/
+bin/
 
 # Rendered output & project cache files
 *.musicvid.json

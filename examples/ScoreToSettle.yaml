@@ -1,0 +1,326 @@
+version: "1.0"
+title: "Score to Settle"
+art_dir: "examples/art/ScoreToSettle"
+scenes:
+  - id: 1
+    description: "Hall silhouette plate overlaying slowly moving dark stormy sky with lightning effects"
+    segments: 2
+    duration: 6.0
+    theme: "storymask"
+    plate: "hall-mask.png"
+    background: "background-dark-sky2.png"
+    camera:
+      motion: "pan"
+      start_zoom: 1.09
+      end_zoom: 1.0
+      dutch_angle: 0.0
+      shake: "light"
+    windows:
+      stars: false
+      space_objects: []
+    cinematic_fx:
+      lightning: true
+      speed_lines: false
+      particles: "dust"
+      aura: "none"
+      slashes: false
+      shockwave: false
+      impact_frames: true
+
+  - id: 2
+    description: "Pianist plate overlaying procedural 3D trippy theme with golden aura, embers, and diagonal blade slashes"
+    segments: 2
+    duration: 6.0
+    theme: "storymask"
+    plate: "pianist-mask2.png"
+    background: "theme:twist_tunnel"
+    camera:
+      motion: "push_in"
+      start_zoom: 1.0
+      end_zoom: 1.2
+      dutch_angle: 0.0
+      shake: "none"
+    windows:
+      stars: false
+      space_objects: []
+    cinematic_fx:
+      speed_lines: false
+      particles: "embers"
+      aura: "gold"
+      slashes: true
+      shockwave: false
+      impact_frames: false
+
+  - id: 3
+    description: "Conductor plate layered over secondary musical notes mask and dark stormy sky backdrop"
+    segments: 2
+    duration: 6.0
+    theme: "storymask"
+    layers:
+      - plate: "conductor-mask.png"
+        depth: 2.5
+        scroll_x: -0.16
+        scroll_y: 0.0
+        scale: 0.5
+      - plate: "notes-mask2.png"
+        depth: 3.7
+        scroll_x: 0.1248
+        scroll_y: 0.0
+    background: "background-dark-sky2.png"
+    camera:
+      motion: "snap_zoom"
+      start_zoom: 1.3
+      end_zoom: 1.0
+      dutch_angle: 0.0
+      shake: "none"
+    windows:
+      stars: false
+      space_objects: []
+    cinematic_fx:
+      speed_lines: false
+      particles: "dust"
+      aura: "none"
+      slashes: false
+      shockwave: false
+      impact_frames: false
+
+  - id: 4
+    description: "Demon plate drifting left over secondary demon plate drifting right and up against 3D space world"
+    segments: 2
+    duration: 6.0
+    theme: "storymask"
+    layers:
+      - plate: "demon-mask.png"
+        depth: 2.5
+        scroll_x: -0.16
+        scroll_y: 0.0
+      - plate: "demon-mask2.png"
+        depth: 3.7
+        scroll_x: 0.1248
+        scroll_y: 0.0624
+    background: "theme:space"
+    camera:
+      motion: "pan"
+      start_zoom: 1.15
+      end_zoom: 1.05
+      dutch_angle: 14.0
+      shake: "light"
+    windows:
+      stars: true
+      space_objects:
+        - type: "planet"
+          style: "celestial_alignment"
+    cinematic_fx:
+      speed_lines: false
+      particles: "embers"
+      aura: "crimson"
+      slashes: false
+      shockwave: false
+      impact_frames: false
+
+  - id: 5
+    description: "Pianist plate overlaying slowly moving dark stormy sky backdrop"
+    segments: 2
+    duration: 6.0
+    theme: "storymask"
+    plate: "pianist-mask.png"
+    background: "background-dark-sky2.png"
+    camera:
+      motion: "pan"
+      start_zoom: 1.08
+      end_zoom: 1.0
+      dutch_angle: 0.0
+      shake: "none"
+    windows:
+      stars: false
+      space_objects: []
+    cinematic_fx:
+      speed_lines: false
+      particles: "dust"
+      aura: "none"
+      slashes: false
+      shockwave: false
+      impact_frames: false
+
+  - id: 6
+    description: "Conductor plate slowly zooming in over dark stormy sky with lightning, golden aura, embers, and blade slashes"
+    segments: 2
+    duration: 6.0
+    theme: "storymask"
+    plate: "conductor-mask2.png"
+    background: "background-dark-sky.png"
+    camera:
+      motion: "pull_out"
+      start_zoom: 1.3
+      end_zoom: 1.0
+      dutch_angle: 0.0
+      shake: "heavy"
+    windows:
+      stars: false
+      space_objects: []
+    cinematic_fx:
+      speed_lines: false
+      particles: "embers"
+      aura: "gold"
+      slashes: true
+      shockwave: true
+      impact_frames: true
+
+  - id: 7
+    description: "Musical notes mask overlaying 3D space theme with golden aura, embers, and blade slashes"
+    segments: 2
+    duration: 6.0
+    theme: "storymask"
+    plate: "notes-mask.png"
+    background: "theme:space"
+    camera:
+      motion: "pull_out"
+      start_zoom: 1.35
+      end_zoom: 1.0
+      dutch_angle: 0.0
+      shake: "none"
+    windows:
+      stars: true
+      space_objects:
+        - type: "planet"
+          style: "ringed_gas_giant"
+    cinematic_fx:
+      speed_lines: true
+      particles: "embers"
+      aura: "gold"
+      slashes: true
+      shockwave: false
+      impact_frames: false
+
+  - id: 8
+    description: "Pianist plate overlaying procedural 3D quantum particle collision theme"
+    segments: 2
+    duration: 6.0
+    theme: "storymask"
+    plate: "pianist-mask3.png"
+    background: "theme:quantum"
+    camera:
+      motion: "orbit"
+      start_zoom: 1.0
+      end_zoom: 1.15
+      dutch_angle: 0.0
+      shake: "none"
+    windows:
+      stars: false
+      space_objects: []
+    cinematic_fx:
+      speed_lines: false
+      particles: "space_spores"
+      aura: "cyan"
+      slashes: false
+      shockwave: false
+      impact_frames: false
+
+  - id: 9
+    description: "Ghost pianist plate overlaying 3D trippy sacred geometry theme with golden aura, embers, and blade slashes"
+    segments: 2
+    duration: 6.0
+    theme: "storymask"
+    plate: "pianist-ghost-mask.png"
+    background: "theme:trippy"
+    camera:
+      motion: "whip_pan"
+      start_zoom: 1.4
+      end_zoom: 1.0
+      dutch_angle: 4.0
+      shake: "light"
+    windows:
+      stars: false
+      space_objects: []
+    cinematic_fx:
+      speed_lines: false
+      particles: "embers"
+      aura: "gold"
+      slashes: true
+      shockwave: true
+      impact_frames: false
+
+  - id: 10
+    description: "Piano plate overlaying slowly moving dark stormy field"
+    segments: 2
+    duration: 6.0
+    theme: "storymask"
+    layers:
+      - plate: "piano-mask.png"
+        scale: 0.65
+        scroll_x: -0.16
+        scroll_y: 0.0
+    background: "background-field.png"
+    camera:
+      motion: "pan"
+      start_zoom: 1.08
+      end_zoom: 1.0
+      dutch_angle: 0.0
+      shake: "none"
+    windows:
+      stars: false
+      space_objects: []
+    cinematic_fx:
+      speed_lines: false
+      lightning: true
+      aura: "cyan"
+      slashes: true
+      shockwave: false
+      impact_frames: false
+
+  - id: 11
+    description: "Pianist plate overlaying procedural 3D trippy theme with golden aura, embers, and diagonal blade slashes"
+    segments: 2
+    duration: 6.0
+    theme: "storymask"
+    plate: "conductor-mask2.png"
+    background: "theme:twist_tunnel"
+    camera:
+      motion: "pull_out"
+      start_zoom: 1.2
+      end_zoom: 1.0
+      dutch_angle: 0.0
+      shake: "none"
+    windows:
+      stars: false
+      space_objects: []
+    cinematic_fx:
+      lightning: true
+      speed_lines: false
+      particles: "embers"
+      aura: "gold"
+      slashes: true
+      shockwave: false
+      impact_frames: false
+
+  - id: 12
+    description: "Walk-through parallax: passing through people-mask.png and door-mask.png toward street-mask.png"
+    segments: 2
+    duration: 6.0
+    theme: "storymask"
+    layers:
+      - plate: "people-mask.png"
+        depth: 2.5
+        start_scale: 1.0
+        end_scale: 1.5
+      - plate: "door-mask.png"
+        depth: 3.7
+        start_scale: 1.0
+        end_scale: 1.75
+    background: "street-mask.png"
+    camera:
+      motion: "push_in"
+      start_zoom: 1.0
+      end_zoom: 1.15
+      dutch_angle: 0.0
+      shake: "none"
+    windows:
+      stars: false
+      space_objects: []
+    cinematic_fx:
+      speed_lines: false
+      particles: "dust"
+      aura: "none"
+      slashes: false
+      shockwave: false
+      impact_frames: false

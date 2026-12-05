@@ -18,11 +18,26 @@ import math
 import os
 import random
 import subprocess
+import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image, ImageDraw, ImageFont
 from .theme_profile import ThemeProfile, get_theme_profile, create_spectrum_lut_png
 from .config import get_config, replace_template_tags
+from .process_cleanup import register_process, unregister_process, cleanup_all_processes
+from .bottom_visualizers import (
+    is_backrooms_theme,
+    normalize_bottom_bar_mode,
+    build_bottom_bar_enable_exprs,
+    build_backrooms_vhs_enable_expr,
+    create_bottom_fft_spectrum_mov,
+    create_bottom_piano_roll_assets,
+    create_bottom_musical_score_assets,
+    create_bottom_stereo_vu_mov,
+    create_backrooms_vhs_osd_mov,
+    _load_stereo_audio_float,
+)
+from .ntsc_vhs import ensure_ntsc_vhs_binary, apply_ntsc_vhs_to_segment
 
 SPACESHIP_HUD_TEMPLATES = [
     "[SYS_BOOT::KERNEL_V8.42.1-EXO] AVIONICS SUBSYSTEM SYNC [{boot_ms} ms]... OK",
@@ -439,7 +454,7 @@ def iter_overlay_windows(timeline, total_dur, max_time=None):
                 yield win_idx, win, t_s, t_e
                 win_idx += 1
 
-def build_spaceship_hud_ass(timeline, total_dur, ass_path, midi_analysis=None, theme_profile=None, max_overlay_time=None):
+def build_spaceship_hud_ass(timeline, total_dur, ass_path, midi_analysis=None, theme_profile=None, max_overlay_time=None, overlay_style="corners"):
     """
     Generates an ASS subtitle overlay for:
       1. Spaceship VDU Debug Telemetry HUD (styled according to theme_profile)
@@ -500,6 +515,11 @@ def build_spaceship_hud_ass(timeline, total_dur, ass_path, midi_analysis=None, t
         f"Style: Planet_TR,{font_name},12,{hud_pri},&H000000FF,&H80020810,&H00000000,1,0,0,0,100,100,0,0,1,1,0,7,24,24,20,1",
         f"Style: Planet_BL,{font_name},12,{hud_pri},&H000000FF,&H80020810,&H00000000,1,0,0,0,100,100,0,0,1,1,0,7,24,24,20,1",
         f"Style: Planet_BR,{font_name},12,{hud_pri},&H000000FF,&H80020810,&H00000000,1,0,0,0,100,100,0,0,1,1,0,7,24,24,20,1",
+        f"Style: Cine_TopL,{font_name},24,&H00FFFFFF,&H000000FF,&H80020810,&H00000000,1,0,0,0,100,100,0,0,1,1,0,7,38,38,44,1",
+        f"Style: Cine_TopC,{font_name},24,&H0040D0FF,&H000000FF,&H80020810,&H00000000,1,0,0,0,100,100,0,0,1,1,0,8,0,0,44,1",
+        f"Style: Cine_TopR,{font_name},24,{hud_pri},&H000000FF,&H80020810,&H00000000,1,0,0,0,100,100,0,0,1,1,0,9,38,38,44,1",
+        f"Style: Cine_BotL,{font_name},18,&H00A8B0BC,&H000000FF,&H80020810,&H00000000,0,0,0,0,100,100,0,0,1,1,0,1,16,16,14,1",
+        f"Style: Cine_BotR,{font_name},18,&H00A8B0BC,&H000000FF,&H80020810,&H00000000,0,0,0,0,100,100,0,0,1,1,0,3,16,16,14,1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -521,6 +541,12 @@ def build_spaceship_hud_ass(timeline, total_dur, ass_path, midi_analysis=None, t
             midi_msgs.append((st, f"[{mm:02d}:{ss:05.2f}] CH10  NOTE_ON     D1  (038) VEL={int(sv*127):03d}"))
         midi_msgs.sort(key=lambda x: x[0])
     msg_times = [m[0] for m in midi_msgs]
+
+    if overlay_style in ("cinematic_letterbox", "letterbox", "cinema", "cinematic"):
+        # Clean cinema letterbox borders: no text in top or bottom border
+        with open(ass_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(ass_lines) + "\n")
+        return
 
     for win_i, win, t_s, t_e in iter_overlay_windows(timeline, total_dur, max_time=max_overlay_time):
         if t_e <= t_s + 0.35:
@@ -1109,9 +1135,13 @@ def build_corner_overlay_exprs(timeline, corner_key, total_dur, pad_x, pad_y_top
     return x_expr, y_expr, en_expr
 
 
-def build_flight_hud_enable_exprs(timeline, total_dur, max_overlay_time=None):
-    """Builds enable expressions per Center Flight HUD / Crosshairs variant (1, 2, 3, 4) and combined enable for the moving horizon line."""
-    by_var = {1: [], 2: [], 3: [], 4: []}
+def build_flight_hud_enable_exprs(timeline, total_dur, max_overlay_time=None, overlay_style="corners"):
+    """Builds enable expressions per Center Flight HUD / Crosshairs variant (1, 2, 3, 4, 5) and combined enable for the moving horizon line."""
+    if overlay_style == "curved_visor":
+        lim_t = round(max_overlay_time if max_overlay_time is not None else total_dur, 3)
+        return {1: "0", 2: "0", 3: "0", 4: "0", 5: f"lt(t,{lim_t})"}, f"lt(t,{lim_t})"
+
+    by_var = {1: [], 2: [], 3: [], 4: [], 5: []}
     any_merged = []
     for _, win, t_s, t_e in iter_overlay_windows(timeline, total_dur, max_time=max_overlay_time):
         v = int(win.get("flight_hud") or 0)
@@ -1325,23 +1355,24 @@ def _load_hud_font(size):
     return ImageFont.load_default()
 
 
-def create_doom_status_bar_png(video_w, video_h, out_path, beat_time=0.0):
+def _create_doom_status_bar_base(video_w, video_h):
     """
-    Renders an authentic 1993 DOOM status bar banner along the bottom edge,
-    complete with centered first-person double-barrel shotgun sprite:
+    Renders the static base layer of the 1993 DOOM status bar banner and centered
+    first-person double-barrel shotgun sprite:
       - Centered double-barrel shotgun pointing forward above the HUD
       - Beveled industrial slate stone base with 3D shadow/highlight bevels
-      - AMMO, HEALTH, ARMOR in segmented digital red LED numbers
+      - AMMO label and static '200'
+      - HEALTH and ARMOR labels (numbers rendered dynamically in animation)
       - ARMS (2 3 4 5 6 7) and colored keycards (Blue, Yellow, Red)
-      - Center retro Doomguy mugshot pixel art with beat-reactive glance
+      - Empty face and number compartment slots ready for dynamic stamping
     """
-    sb_h = max(24, (int(video_h * 0.125) // 2) * 2)
-    gun_h = max(36, int(video_h * 0.22))
+    sb_h = max(32, (int(video_h * 0.16) // 2) * 2)
+    gun_h = max(44, int(video_h * 0.22))
     total_h = sb_h + gun_h
     img = Image.new("RGBA", (video_w, total_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    s = sb_h / 135.0
+    s = sb_h / 140.0
     sb_offset_y = gun_h
 
     # 1. First-Person DOOM II Super Shotgun Sprite (pointing directly in front towards horizon)
@@ -1496,28 +1527,30 @@ def create_doom_status_bar_png(video_w, video_h, out_path, beat_time=0.0):
         draw.line([(cx1, cy0), (cx1, cy1)], fill=(75, 75, 72, 255), width=max(1, int(2 * s)))
 
     lbl_size = max(6, int(13 * s))
-    val_size = max(10, int(38 * s))
+    val_size = max(11, int(42 * s))
     font_lbl = _load_hud_font(lbl_size)
     font_val = _load_hud_font(val_size)
 
     # 1. AMMO
     ax0, ay0, ax1, ay1 = comp_rects["ammo"]
-    draw.text((ax0 + int(6 * s), ay0 + int(4 * s)), "AMMO", font=font_lbl, fill=(180, 160, 140, 255))
-    draw.text((ax0 + int(12 * s), ay0 + int(24 * s)), "200", font=font_val, fill=(225, 20, 20, 255))
+    draw.text((ax0 + max(2, int(6 * s)), ay0 + max(1, int(2 * s))), "AMMO", font=font_lbl, fill=(180, 160, 140, 255))
+    ammo_bbox = font_val.getbbox("200")
+    ammo_w = ammo_bbox[2] - ammo_bbox[0]
+    tx_ammo = ax1 - max(4, int(10 * s)) - ammo_w
+    ty_ammo = ay0 + max(lbl_size + 2, int(15 * s))
+    draw.text((tx_ammo, ty_ammo), "200", font=font_val, fill=(225, 20, 20, 255))
 
-    # 2. HEALTH
+    # 2. HEALTH label
     hx0, hy0, hx1, hy1 = comp_rects["health"]
-    draw.text((hx0 + int(8 * s), hy0 + int(4 * s)), "HEALTH", font=font_lbl, fill=(180, 160, 140, 255))
-    draw.text((hx0 + int(16 * s), hy0 + int(24 * s)), "100%", font=font_val, fill=(225, 20, 20, 255))
+    draw.text((hx0 + max(2, int(6 * s)), hy0 + max(1, int(2 * s))), "HEALTH", font=font_lbl, fill=(180, 160, 140, 255))
 
-    # 3. ARMOR
+    # 3. ARMOR label
     rx0, ry0, rx1, ry1 = comp_rects["armor"]
-    draw.text((rx0 + int(8 * s), ry0 + int(4 * s)), "ARMOR", font=font_lbl, fill=(180, 160, 140, 255))
-    draw.text((rx0 + int(16 * s), ry0 + int(24 * s)), "100%", font=font_val, fill=(225, 20, 20, 255))
+    draw.text((rx0 + max(2, int(6 * s)), ry0 + max(1, int(2 * s))), "ARMOR", font=font_lbl, fill=(180, 160, 140, 255))
 
     # 4. ARMS & KEYS
     mx0, my0, mx1, my1 = comp_rects["arms"]
-    draw.text((mx0 + int(6 * s), my0 + int(4 * s)), "ARMS 2 3 4 5 6 7", font=font_lbl, fill=(235, 185, 40, 255))
+    draw.text((mx0 + max(2, int(6 * s)), my0 + max(1, int(2 * s))), "ARMS 2 3 4 5 6 7", font=font_lbl, fill=(235, 185, 40, 255))
     kw = int(14 * s)
     kh = int(22 * s)
     ky = my0 + int(28 * s)
@@ -1525,13 +1558,41 @@ def create_doom_status_bar_png(video_w, video_h, out_path, beat_time=0.0):
     draw.rectangle([mx0 + int(32 * s), ky, mx0 + int(32 * s) + kw, ky + kh], fill=(220, 180, 20, 255), outline=(255, 240, 180, 255))
     draw.rectangle([mx0 + int(56 * s), ky, mx0 + int(56 * s) + kw, ky + kh], fill=(220, 30, 30, 255), outline=(255, 180, 180, 255))
 
+    return img, comp_rects, font_lbl, font_val, s, total_h
+
+
+def create_doom_status_bar_png(video_w, video_h, out_path, beat_time=0.0):
+    """
+    Renders a single static 1993 DOOM status bar banner along the bottom edge,
+    with centered Super Shotgun sprite, 100% Health, 100% Armor, and Doomguy mugshot.
+    """
+    img, comp_rects, font_lbl, font_val, s, total_h = _create_doom_status_bar_base(video_w, video_h)
+    draw = ImageDraw.Draw(img)
+    lbl_size = max(6, int(13 * s))
+
+    # 2. HEALTH
+    hx0, hy0, hx1, hy1 = comp_rects["health"]
+    h_str = "100%"
+    bbox_h = font_val.getbbox(h_str)
+    tx_h = hx1 - max(4, int(10 * s)) - (bbox_h[2] - bbox_h[0])
+    ty_h = hy0 + max(lbl_size + 2, int(15 * s))
+    draw.text((tx_h, ty_h), h_str, font=font_val, fill=(225, 20, 20, 255))
+
+    # 3. ARMOR
+    rx0, ry0, rx1, ry1 = comp_rects["armor"]
+    a_str = "100%"
+    bbox_a = font_val.getbbox(a_str)
+    tx_a = rx1 - max(4, int(10 * s)) - (bbox_a[2] - bbox_a[0])
+    ty_a = ry0 + max(lbl_size + 2, int(15 * s))
+    draw.text((tx_a, ty_a), a_str, font=font_val, fill=(225, 20, 20, 255))
+
     # 5. DOOMGUY MUGSHOT PIXEL ART
     fx0, fy0, fx1, fy1 = comp_rects["face"]
     fw = fx1 - fx0
     fh = fy1 - fy0
     grid_w = 26
     grid_h = 28
-    px_size = min(fw / float(grid_w), fh / float(grid_h)) * 0.90
+    px_size = max(1.0, min(fw / float(grid_w), fh / float(grid_h)))
     ox = fx0 + (fw - grid_w * px_size) / 2.0
     oy = fy0 + (fh - grid_h * px_size) / 2.0
 
@@ -1589,6 +1650,237 @@ def create_doom_status_bar_png(video_w, video_h, out_path, beat_time=0.0):
     return video_w, total_h
 
 
+def create_doom_status_bar_anim(video_w, video_h, total_dur, out_path, fps=2, seed=1993):
+    """
+    Renders an animated 1993 DOOM status bar video (with alpha) spanning total_dur seconds:
+      - Centered forward-pointing double-barrel shotgun sprite
+      - Health percentage slowly decreases from 100% down to ~16-18% over the song
+      - Armor percentage slowly decreases from 100% down to 0% at ~75-80% of song
+      - Doomguy mugshot eyes randomly glance between Center, Left, and Right every few seconds
+      - Damage mugs: subtle facial combat scratches and mouth bleeding at lower health states
+    """
+    base_img, comp_rects, font_lbl, font_val, s, total_h = _create_doom_status_bar_base(video_w, video_h)
+    lbl_size = max(6, int(13 * s))
+
+    # Pre-render Face Patches for (pupil_offset, damage_tier)
+    # pupil_offset: -1 (left), 0 (center), 1 (right)
+    # damage_tier: 0 (healthy >55%), 1 (bruised 26-55%), 2 (critical <=25%)
+    fx0, fy0, fx1, fy1 = comp_rects["face"]
+    pad = max(2, int(2 * s))
+    face_w = (fx1 - pad) - (fx0 + pad)
+    face_h = (fy1 - pad) - (fy0 + pad)
+
+    grid_w = 26
+    grid_h = 28
+    px_size = max(1.0, min(face_w / float(grid_w), face_h / float(grid_h)))
+    ox = (face_w - grid_w * px_size) / 2.0
+    oy = (face_h - grid_h * px_size) / 2.0
+
+    C_HAIR = (80, 50, 30, 255)
+    C_SKIN = (235, 175, 130, 255)
+    C_SHADOW = (185, 120, 85, 255)
+    C_WHITE = (245, 245, 245, 255)
+    C_PUPIL = (30, 30, 45, 255)
+    C_MOUTH = (140, 60, 55, 255)
+    C_ARMOR = (70, 85, 65, 255)
+    C_BLOOD = (190, 25, 25, 255)
+
+    face_cache = {}
+    for pupil_offset in (-1, 0, 1):
+        for dmg_tier in (0, 1, 2):
+            f_img = Image.new("RGBA", (face_w, face_h), (22, 22, 24, 255))
+            f_draw = ImageDraw.Draw(f_img)
+
+            def _draw_px(gx, gy, col):
+                x = ox + gx * px_size
+                y = oy + gy * px_size
+                f_draw.rectangle([x, y, x + px_size, y + px_size], fill=col)
+
+            for gy in range(grid_h):
+                for gx in range(grid_w):
+                    if 2 <= gy <= 5 and 5 <= gx <= 20:
+                        _draw_px(gx, gy, C_HAIR)
+                    elif 6 <= gy <= 7 and (5 <= gx <= 8 or 17 <= gx <= 20):
+                        _draw_px(gx, gy, C_HAIR)
+                    elif 6 <= gy <= 19 and 6 <= gx <= 19:
+                        if gy >= 17 and (gx <= 8 or gx >= 17):
+                            _draw_px(gx, gy, C_SHADOW)
+                        elif gy in (10, 11) and 7 <= gx <= 18:
+                            if gy == 10:
+                                _draw_px(gx, gy, C_HAIR)
+                            elif gy == 11:
+                                if 9 <= gx <= 11:
+                                    _draw_px(gx, gy, C_PUPIL if gx == 10 + pupil_offset else C_WHITE)
+                                elif 14 <= gx <= 16:
+                                    _draw_px(gx, gy, C_PUPIL if gx == 15 + pupil_offset else C_WHITE)
+                                else:
+                                    _draw_px(gx, gy, C_SKIN)
+                        elif gy == 14 and 11 <= gx <= 14:
+                            _draw_px(gx, gy, C_SHADOW)
+                        elif gy == 17 and 10 <= gx <= 15:
+                            _draw_px(gx, gy, C_MOUTH)
+                        else:
+                            _draw_px(gx, gy, C_SKIN)
+                    elif 20 <= gy <= 26 and 4 <= gx <= 21:
+                        _draw_px(gx, gy, C_ARMOR)
+
+            if dmg_tier >= 1:
+                _draw_px(15, 18, C_BLOOD)
+                _draw_px(15, 19, C_BLOOD)
+            if dmg_tier >= 2:
+                _draw_px(8, 8, C_BLOOD)
+                _draw_px(9, 9, C_BLOOD)
+
+            face_cache[(pupil_offset, dmg_tier)] = f_img
+
+    # Timelines for Health, Armor, and Eye direction
+    rng_stat = random.Random(seed)
+    rng_eye = random.Random(seed + 99)
+
+    num_ticks = max(12, min(60, int(total_dur / 2.5)))
+    dt_base = total_dur / float(num_ticks)
+    armor_ticks = max(8, int(num_ticks * 0.80))
+
+    cur_h, cur_a = 100, 100
+    t = 0.0
+    stat_schedule = [(0.0, cur_h, cur_a)]
+
+    for i in range(num_ticks):
+        dt = rng_stat.uniform(dt_base * 0.7, dt_base * 1.3)
+        t += dt
+        if t >= total_dur:
+            t = total_dur
+
+        if cur_a > 0:
+            step_a = int(round(100.0 / armor_ticks)) + rng_stat.randint(-1, 1)
+            a_dmg = min(cur_a, max(1, step_a))
+            cur_a -= a_dmg
+            h_dmg = max(1, int(round(a_dmg * 0.45)))
+            cur_h = max(16, cur_h - h_dmg)
+        else:
+            remaining_ticks = max(1, num_ticks - i)
+            step_h = max(1, int(round((cur_h - 18) / float(remaining_ticks)))) + rng_stat.randint(0, 1)
+            cur_h = max(16, cur_h - step_h)
+
+        stat_schedule.append((t, cur_h, cur_a))
+        if t >= total_dur:
+            break
+    stat_schedule.append((total_dur + 10.0, cur_h, cur_a))
+
+    # Eye glance schedule: avatar's eyes randomly look left, right, center every few seconds
+    t = 0.0
+    cur_eye = 0
+    eye_schedule = []
+    while t < total_dur + 5.0:
+        if cur_eye == 0:
+            dur = rng_eye.uniform(2.0, 4.2)
+            next_eye = rng_eye.choice([-1, 1])
+        else:
+            dur = rng_eye.uniform(1.2, 2.4)
+            next_eye = 0 if rng_eye.random() < 0.75 else -cur_eye
+        end_t = t + dur
+        eye_schedule.append((t, end_t, cur_eye))
+        t = end_t
+        cur_eye = next_eye
+
+    def get_stats(time_s):
+        h, a = 100, 100
+        for st, sh, sa in stat_schedule:
+            if time_s >= st:
+                h, a = sh, sa
+            else:
+                break
+        return h, a
+
+    def get_eye(time_s):
+        for st, et, eye in eye_schedule:
+            if st <= time_s < et:
+                return eye
+        return 0
+
+    # Stream rendered frames to FFmpeg
+    n_frames = int(math.ceil(total_dur * fps)) + 2
+    cmd = [
+        "ffmpeg", "-nostdin", "-y", "-loglevel", "error",
+        "-f", "rawvideo", "-pix_fmt", "rgba",
+        "-s", f"{video_w}x{total_h}",
+        "-r", str(fps),
+        "-i", "-",
+        "-c:v", "qtrle",
+        out_path
+    ]
+
+    def _encode_stream(encoder_cmd):
+        popen_kwargs = {"start_new_session": True} if sys.platform != "win32" else {}
+        proc = subprocess.Popen(encoder_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **popen_kwargs)
+        register_process(proc)
+        canvas = base_img.copy()
+        c_draw = ImageDraw.Draw(canvas)
+
+        hx0, hy0, hx1, hy1 = comp_rects["health"]
+        rx0, ry0, rx1, ry1 = comp_rects["armor"]
+        h_clear = [hx0 + pad, hy0 + max(lbl_size + 2, int(14 * s)), hx1 - pad, hy1 - pad]
+        a_clear = [rx0 + pad, ry0 + max(lbl_size + 2, int(14 * s)), rx1 - pad, ry1 - pad]
+        face_pos = (fx0 + pad, fy0 + pad)
+
+        try:
+            for frame_idx in range(n_frames):
+                cur_time = frame_idx / float(fps)
+                h_val, a_val = get_stats(cur_time)
+                eye_dir = get_eye(cur_time)
+                dmg_t = 0 if h_val > 55 else (1 if h_val > 25 else 2)
+
+                # 1. Face
+                canvas.paste(face_cache[(eye_dir, dmg_t)], face_pos)
+
+                # 2. Health
+                c_draw.rectangle(h_clear, fill=(22, 22, 24, 255))
+                h_str = f"{h_val}%"
+                bbox_h = font_val.getbbox(h_str)
+                w_h = bbox_h[2] - bbox_h[0]
+                tx_h = hx1 - max(4, int(10 * s)) - w_h
+                ty_h = hy0 + max(lbl_size + 2, int(15 * s))
+                c_draw.text((tx_h, ty_h), h_str, font=font_val, fill=(225, 20, 20, 255))
+
+                # 3. Armor
+                c_draw.rectangle(a_clear, fill=(22, 22, 24, 255))
+                a_str = f"{a_val}%"
+                bbox_a = font_val.getbbox(a_str)
+                w_a = bbox_a[2] - bbox_a[0]
+                tx_a = rx1 - max(4, int(10 * s)) - w_a
+                ty_a = ry0 + max(lbl_size + 2, int(15 * s))
+                c_draw.text((tx_a, ty_a), a_str, font=font_val, fill=(225, 20, 20, 255))
+
+                proc.stdin.write(canvas.tobytes())
+
+            proc.stdin.close()
+            proc.wait()
+            return proc.returncode, proc.stderr.read().decode()
+        except KeyboardInterrupt:
+            cleanup_all_processes(verbose=True)
+            raise
+        finally:
+            unregister_process(proc)
+
+    retcode, err = _encode_stream(cmd)
+    if retcode != 0:
+        # Fallback to PNG video codec inside .mov if qtrle is unavailable
+        cmd_png = [
+            "ffmpeg", "-nostdin", "-y", "-loglevel", "error",
+            "-f", "rawvideo", "-pix_fmt", "rgba",
+            "-s", f"{video_w}x{total_h}",
+            "-r", str(fps),
+            "-i", "-",
+            "-c:v", "png",
+            out_path
+        ]
+        retcode_png, err_png = _encode_stream(cmd_png)
+        if retcode_png != 0:
+            raise RuntimeError(f"FFmpeg status bar animation encoding failed: {err} | {err_png}")
+
+    return video_w, total_h
+
+
 def create_flight_hud_png(hud_w, hud_h, variant, out_path, accent_primary=None, accent_secondary=None):
     """
     Renders a transparent holographic spacecraft Center Flight HUD overlay PNG (modeled on the cockpit HUD):
@@ -1637,6 +1929,41 @@ def create_flight_hud_png(hud_w, hud_h, variant, out_path, accent_primary=None, 
         draw.line([(cx + center_gap, cy), (cx + center_gap + center_len, cy)], fill=cyan, width=lw)
         draw.line([(cx, cy - center_gap - center_len), (cx, cy - center_gap)], fill=cyan, width=lw)
         draw.line([(cx, cy + center_gap), (cx, cy + center_gap + center_len)], fill=cyan, width=lw)
+
+        img.save(out_path, "PNG")
+        return
+
+    # Variant 5: Curved Pilot Visor HUD
+    if variant == 5:
+        v_rad_x = int(hud_w * 0.46)
+        v_rad_y = int(hud_h * 0.44)
+        visor_box = [cx - v_rad_x, cy - v_rad_y, cx + v_rad_x, cy + v_rad_y]
+        draw.arc(visor_box, start=195, end=345, fill=cyan, width=lw_bold)
+        draw.arc(visor_box, start=15, end=165, fill=cyan_faint, width=lw)
+
+        # Curved peripheral telemetry arcs
+        arc_l = [cx - int(hud_w * 0.44), cy - int(hud_h * 0.38), cx - int(hud_w * 0.16), cy + int(hud_h * 0.38)]
+        draw.arc(arc_l, start=135, end=225, fill=amber, width=lw_bold)
+        arc_r = [cx + int(hud_w * 0.16), cy - int(hud_h * 0.38), cx + int(hud_w * 0.44), cy + int(hud_h * 0.38)]
+        draw.arc(arc_r, start=315, end=45, fill=amber, width=lw_bold)
+
+        # Central Pitch Ladder (horizontal chevrons with notches)
+        for p_step in [-2, -1, 1, 2]:
+            py_off = cy + p_step * int(hud_h * 0.10)
+            p_w = int(hud_w * 0.12)
+            notch = int(hud_h * 0.02) * (1 if p_step > 0 else -1)
+            draw.line([(cx - p_w, py_off), (cx - int(p_w * 0.35), py_off)], fill=cyan, width=lw)
+            draw.line([(cx - p_w, py_off), (cx - p_w, py_off + notch)], fill=cyan, width=lw)
+            draw.line([(cx + int(p_w * 0.35), py_off), (cx + p_w, py_off)], fill=cyan, width=lw)
+            draw.line([(cx + p_w, py_off), (cx + p_w, py_off + notch)], fill=cyan, width=lw)
+
+        # Center Target Reticle & Crosshair
+        ret_rad = int(min(hud_w, hud_h) * 0.08)
+        draw.ellipse([cx - ret_rad, cy - ret_rad, cx + ret_rad, cy + ret_rad], outline=cyan, width=lw)
+        draw.line([(cx - int(ret_rad * 1.5), cy), (cx - int(ret_rad * 0.3), cy)], fill=cyan, width=lw)
+        draw.line([(cx + int(ret_rad * 0.3), cy), (cx + int(ret_rad * 1.5), cy)], fill=cyan, width=lw)
+        draw.line([(cx, cy - int(ret_rad * 1.5)), (cx, cy - int(ret_rad * 0.3))], fill=cyan, width=lw)
+        draw.line([(cx, cy + int(ret_rad * 0.3)), (cx, cy + int(ret_rad * 1.5))], fill=cyan, width=lw)
 
         img.save(out_path, "PNG")
         return
@@ -1893,7 +2220,11 @@ def build_enable_expr(timestamps, pulse_duration=0.10, max_events=10):
     return "+".join(clauses)
 
 def render_transformed_segment(args_tuple):
-    seg_idx, seg, tmpdir, width, height, fps, is_draft = args_tuple
+    if len(args_tuple) >= 8:
+        seg_idx, seg, tmpdir, width, height, fps, is_draft, vhs_job = args_tuple[:8]
+    else:
+        seg_idx, seg, tmpdir, width, height, fps, is_draft = args_tuple
+        vhs_job = None
     clip_path = os.path.abspath(seg["clip"])
     dur = max(0.5, round(seg["duration"], 3))
     camera = seg.get("camera", "static")
@@ -1901,8 +2232,8 @@ def render_transformed_segment(args_tuple):
     speed = min(1.0, max(0.25, float(seg.get("speed", 1.0))))
 
     # Since Blender renders each unique segment at exact resolution, fps, and duration,
-    # skip redundant re-encoding when no 2D FFmpeg transforms are active.
-    if camera == "static" and not flip_h and abs(speed - 1.0) <= 0.03 and os.path.exists(clip_path):
+    # skip redundant re-encoding when no 2D FFmpeg transforms or native VHS passes are active.
+    if vhs_job is None and camera == "static" and not flip_h and abs(speed - 1.0) <= 0.03 and os.path.exists(clip_path):
         return (seg_idx, clip_path, dur)
 
     out_seg = os.path.join(tmpdir, f"seg_{seg_idx}.mp4")
@@ -1931,6 +2262,33 @@ def render_transformed_segment(args_tuple):
     elif camera == "tilt_down":
         vf_parts.append(f"scale={sw}:{sh},crop={width}:{height}:x='(in_w-out_w)/2':y='(in_h-out_h)*(t/{dur})'")
 
+    if vhs_job is not None and os.path.exists(input_clip):
+        vhs_out = os.path.join(tmpdir, f"seg_{seg_idx}_vhs.mp4")
+        ok = apply_ntsc_vhs_to_segment(
+            input_clip=input_clip,
+            output_clip=vhs_out,
+            width=width,
+            height=height,
+            fps=fps,
+            duration=dur,
+            vf_pre_filters=vf_parts,
+            osd_mov_path=vhs_job.get("osd_mov_path"),
+            osd_start_time=vhs_job.get("osd_start_time", 0.0),
+            osd_enable_expr=vhs_job.get("osd_enable_expr", "0"),
+            vp_top=vhs_job.get("vp_top", 0),
+            vp_bottom=vhs_job.get("vp_bottom", height),
+            frame_offset=vhs_job.get("frame_offset", 0),
+            seed=vhs_job.get("seed", 1996),
+            preset_path=vhs_job.get("preset_path"),
+            preset_overrides=vhs_job.get("preset_overrides"),
+            is_draft=is_draft,
+            threads=2,
+        )
+        if ok:
+            return (seg_idx, vhs_out, dur)
+        if not vf_parts:
+            return (seg_idx, clip_path, dur)
+
     v_preset = "ultrafast" if is_draft else "veryfast"
     v_crf = "28" if is_draft else "20"
 
@@ -1957,6 +2315,82 @@ def render_transformed_segment(args_tuple):
         return (seg_idx, out_seg, dur)
     return (seg_idx, input_clip, dur)
 
+def _build_blurred_letterbox_strips(timeline, width, height, bar_h, tmpdir, seed=0):
+    """
+    Picks one of the scenic still-image artwork files referenced in the story timeline,
+    heavily blurs and darkens it, and writes two seamlessly horizontally-tileable
+    (2*width x bar_h) PNG strips for slow ambient scrolling in the top/bottom borders.
+    Returns (top_strip_path, bot_strip_path, chosen_image_path) or (None, None, None).
+    """
+    from .story import is_background_disabled, is_video_asset, resolve_story_asset
+
+    candidates = []
+    seen = set()
+
+    def _add_candidate(name, art_dir=None):
+        if not name or is_background_disabled(name):
+            return
+        ap = resolve_story_asset(name, art_dir=art_dir)
+        if not ap or is_video_asset(ap):
+            return
+        if ap not in seen:
+            seen.add(ap)
+            candidates.append(ap)
+
+    # Prefer explicit border_image, then story image backgrounds, then story plates
+    for seg in (timeline or []):
+        sm = seg.get("scene_meta") or {}
+        if sm.get("border_image"):
+            _add_candidate(sm.get("border_image"), art_dir=sm.get("art_dir"))
+    for seg in (timeline or []):
+        sm = seg.get("scene_meta") or {}
+        bg = sm.get("background") or (sm.get("windows") or {}).get("background")
+        if bg:
+            _add_candidate(bg, art_dir=sm.get("art_dir"))
+    if not candidates:
+        for seg in (timeline or []):
+            sm = seg.get("scene_meta") or {}
+            if sm.get("plate"):
+                _add_candidate(sm.get("plate"), art_dir=sm.get("art_dir"))
+
+    if not candidates:
+        return None, None, None
+
+    rng = random.Random(int(seed or 0) + 77)
+    chosen = rng.choice(candidates)
+
+    try:
+        from PIL import Image, ImageEnhance, ImageFilter
+        im = Image.open(chosen).convert("RGB")
+        # Resize to full canvas so vertical framing feels natural
+        im = im.resize((width, height), Image.Resampling.BILINEAR)
+        # Heavy bokeh-like Gaussian blur + moody darkening with rich colour retention
+        blur_radius = max(12, int(round(height * 0.036)))
+        im = im.filter(ImageFilter.GaussianBlur(radius=blur_radius))
+        im = ImageEnhance.Color(im).enhance(1.25)
+        im = ImageEnhance.Brightness(im).enhance(0.42)
+
+        # Build seamless 2*width horizontally-tileable canvas by mirroring
+        im_flip = im.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        tiled = Image.new("RGB", (width * 2, height))
+        tiled.paste(im, (0, 0))
+        tiled.paste(im_flip, (width, 0))
+
+        # Slice top and bottom bands (offset slightly inward so they have rich visual texture)
+        top_y = min(max(0, int(height * 0.12)), max(0, height - bar_h))
+        bot_y = min(max(0, int(height * 0.68)), max(0, height - bar_h))
+        top_strip = tiled.crop((0, top_y, width * 2, top_y + bar_h))
+        bot_strip = tiled.crop((0, bot_y, width * 2, bot_y + bar_h))
+
+        top_path = os.path.join(tmpdir, "lb_blur_top.png")
+        bot_path = os.path.join(tmpdir, "lb_blur_bot.png")
+        top_strip.save(top_path)
+        bot_strip.save(bot_path)
+        return top_path, bot_path, chosen
+    except Exception:
+        return None, None, None
+
+
 class FxCompositor:
     def __init__(self, width=1920, height=1080, fps=30):
         self.width = width
@@ -1979,12 +2413,88 @@ class FxCompositor:
         os.makedirs(disk_tmp_root, exist_ok=True)
 
         with tempfile.TemporaryDirectory(prefix="musicvid_", dir=disk_tmp_root) as tmpdir:
+            # Extract rhythm, timing, and layout parameters upfront so per-segment VHS processing knows viewport bounds
+            total_dur = preview_duration or midi_analysis.total_duration
+            cfg = get_config()
+            term_cfg = cfg.get("terminal_credits", {})
+            credits_enabled = term_cfg.get("enabled", True)
+            credits_lead = float(term_cfg.get("start_before_end_sec", 5.0))
+            fade_lead = float(term_cfg.get("fade_before_end_sec", 3.0))
+
+            credits_start = max(0.0, total_dur - credits_lead)
+            fade_start = max(0.0, total_dur - fade_lead)
+            fade_dur = max(0.1, total_dur - fade_start)
+
+            overlay_style = kwargs.get("overlay_style")
+            if not overlay_style:
+                overlay_style = cfg.get("overlays", {}).get("style", "corners")
+            overlay_style = str(overlay_style).lower()
+            is_cinematic = (overlay_style in ("cinematic_letterbox", "letterbox", "cinema", "cinematic"))
+            bar_h = max(24, (int(self.height * 0.115) // 2) * 2) if is_cinematic else 0
+
+            # Pre-check Backrooms segments & native C ntsc-rs VHS processor
+            vhs_cfg = cfg.get("effects", {}).get("vhs", {})
+            vhs_ntsc_enabled = bool(vhs_cfg.get("enabled", True))
+            vhs_seed = getattr(theme_profile, "seed", 1996) if theme_profile else 1996
+            prof_is_br = is_backrooms_theme(getattr(theme_profile, "id", "")) if theme_profile else False
+            vhs_en, vhs_ivs = build_backrooms_vhs_enable_expr(
+                timeline, total_dur, max_overlay_time=credits_start, theme_profile=theme_profile
+            )
+            has_br_segs = any(
+                is_backrooms_theme(seg.get("theme", seg.get("assigned_theme", "")))
+                or (not seg.get("theme", seg.get("assigned_theme", "")) and prof_is_br)
+                for seg in timeline
+            )
+            use_native_ntsc_vhs = bool(has_br_segs and vhs_ntsc_enabled and ensure_ntsc_vhs_binary())
+
+            pre_vhs_osd_mov = None
+            if use_native_ntsc_vhs and enable_hud and vhs_en != "0":
+                cand_osd = os.path.join(tmpdir, "backrooms_vhs_osd_rom.mov")
+                try:
+                    hs_pad = max(4, int(round(10 * self.height / 480.0)))
+                    create_backrooms_vhs_osd_mov(
+                        self.width, self.height, total_dur, cand_osd,
+                        active_intervals=vhs_ivs,
+                        top_inset=bar_h,
+                        bot_inset=bar_h + hs_pad,
+                        fps=2,
+                        seed=vhs_seed,
+                        pixel_rom=True,
+                        include_scanlines=False,
+                    )
+                    pre_vhs_osd_mov = cand_osd
+                except Exception as e:
+                    print(f"[!] Warning: Pre-tape Backrooms VHS OSD generation failed ({e})")
+
             # 1. Prepare segments in timeline order
-            print(f"[*] Preparing {len(timeline)} unique 3D segments...")
-            task_args = [
-                (i, seg, tmpdir, self.width, self.height, self.fps, is_draft)
-                for i, seg in enumerate(timeline)
-            ]
+            print(f"[*] Preparing {len(timeline)} unique 3D segments" + (" (with native ntsc-rs VHS pass)..." if use_native_ntsc_vhs else "..."))
+            task_args = []
+            for i, seg in enumerate(timeline):
+                seg_theme = seg.get("theme", seg.get("assigned_theme", ""))
+                seg_is_br = is_backrooms_theme(seg_theme) or (not seg_theme and prof_is_br)
+                vhs_job = None
+                if use_native_ntsc_vhs and seg_is_br:
+                    seg_start = float(seg.get("start_time", 0.0))
+                    seg_dur = max(0.5, round(float(seg.get("duration", 1.0)), 3))
+                    if not pre_vhs_osd_mov or seg_start >= credits_start:
+                        seg_osd_en = "0"
+                    elif seg_start + seg_dur > credits_start:
+                        seg_osd_en = f"lt(t,{max(0.0, credits_start - seg_start):.3f})"
+                    else:
+                        seg_osd_en = "1"
+                    vhs_job = {
+                        "osd_mov_path": pre_vhs_osd_mov,
+                        "osd_start_time": seg_start,
+                        "osd_enable_expr": seg_osd_en,
+                        "vp_top": bar_h,
+                        "vp_bottom": self.height - bar_h,
+                        "frame_offset": int(round(seg_start * self.fps)),
+                        "seed": vhs_seed,
+                        "preset_path": vhs_cfg.get("preset_path"),
+                        "preset_overrides": vhs_cfg,
+                    }
+                task_args.append((i, seg, tmpdir, self.width, self.height, self.fps, is_draft, vhs_job))
+
             with ThreadPoolExecutor(max_workers=2) as executor:
                 rendered_segs = list(executor.map(render_transformed_segment, task_args))
 
@@ -1997,18 +2507,6 @@ class FxCompositor:
                 for _, path, dur in rendered_segs:
                     f.write(f"file '{path}'\n")
                     f.write(f"outpoint {round(dur, 3)}\n")
-
-            # Extract rhythm and event parameters
-            total_dur = preview_duration or midi_analysis.total_duration
-            cfg = get_config()
-            term_cfg = cfg.get("terminal_credits", {})
-            credits_enabled = term_cfg.get("enabled", True)
-            credits_lead = float(term_cfg.get("start_before_end_sec", 5.0))
-            fade_lead = float(term_cfg.get("fade_before_end_sec", 3.0))
-
-            credits_start = max(0.0, total_dur - credits_lead)
-            fade_start = max(0.0, total_dur - fade_lead)
-            fade_dur = max(0.1, total_dur - fade_start)
 
             bpm = max(40.0, float(getattr(midi_analysis, "bpm", 120.0) or 120.0))
             beat_sec = round(60.0 / bpm, 4)
@@ -2086,6 +2584,36 @@ class FxCompositor:
                     filter_chains.append(f"{current_v}{flash_filter}[flashed]")
                     current_v = "[flashed]"
 
+            # Anamorphic 2.39:1 Cinema Letterbox Mattes (heavily blurred slowly scrolling story image, no border text)
+            if is_cinematic:
+                rule_y_bot = self.height - bar_h
+                lb_seed = getattr(theme_profile, "seed", 0) if theme_profile else 0
+                lb_top_path, lb_bot_path, _ = _build_blurred_letterbox_strips(
+                    timeline, self.width, self.height, bar_h, tmpdir, seed=lb_seed
+                )
+                if lb_top_path and lb_bot_path:
+                    scroll_px_s = max(6.0, round(self.width / 48.0, 2))
+                    filter_chains.append(
+                        f"movie='{lb_top_path}',loop=-1:1:0,setpts=N/({self.fps}*TB),"
+                        f"crop=w={self.width}:h={bar_h}:x='mod(t*{scroll_px_s},{self.width})':y=0[lb_top];"
+                        f"movie='{lb_bot_path}',loop=-1:1:0,setpts=N/({self.fps}*TB),"
+                        f"crop=w={self.width}:h={bar_h}:x='mod(({self.width})-mod(t*{scroll_px_s},{self.width}),{self.width})':y=0[lb_bot];"
+                        f"{current_v}[lb_top]overlay=x=0:y=0:shortest=1[v_lb1];"
+                        f"[v_lb1][lb_bot]overlay=x=0:y={rule_y_bot}:shortest=1,"
+                        f"drawbox=x=0:y={bar_h}:w={self.width}:h=1:color=0xffffff@0.18:t=fill,"
+                        f"drawbox=x=0:y={rule_y_bot}:w={self.width}:h=1:color=0xffffff@0.18:t=fill[v_letterbox]"
+                    )
+                else:
+                    filter_chains.append(
+                        f"color=c=0x161230:s={self.width}x{bar_h}:r={self.fps},"
+                        f"hue=h='t*18':s=1.15,split=2[lb_top][lb_bot];"
+                        f"{current_v}[lb_top]overlay=x=0:y=0:shortest=1[v_lb1];"
+                        f"[v_lb1][lb_bot]overlay=x=0:y={rule_y_bot}:shortest=1,"
+                        f"drawbox=x=0:y={bar_h}:w={self.width}:h=1:color=0xffffff@0.20:t=fill,"
+                        f"drawbox=x=0:y={rule_y_bot}:w={self.width}:h=1:color=0xffffff@0.20:t=fill[v_letterbox]"
+                    )
+                current_v = "[v_letterbox]"
+
             # Ensure non-overlapping corner assignments for HUD, Spectrum, and Waveform
             ensure_segment_corners(timeline)
 
@@ -2093,7 +2621,7 @@ class FxCompositor:
             if enable_hud:
                 # 6a. Spaceship Debug HUD & Realtime Scrolling MIDI Monitor in random corners
                 hud_ass_path = os.path.join(tmpdir, "spaceship_hud.ass")
-                build_spaceship_hud_ass(timeline, total_dur, hud_ass_path, midi_analysis=midi_analysis, theme_profile=theme_profile, max_overlay_time=credits_start)
+                build_spaceship_hud_ass(timeline, total_dur, hud_ass_path, midi_analysis=midi_analysis, theme_profile=theme_profile, max_overlay_time=credits_start, overlay_style=overlay_style)
                 filter_chains.append(f"{current_v}ass='{hud_ass_path}'[hud_debug]")
                 current_v = "[hud_debug]"
 
@@ -2105,17 +2633,17 @@ class FxCompositor:
                 )
 
                 # 6b. Random Center Flight HUDs (half size, darker/half-transparent) with Realistic Horizon Line
-                fh_w = max(80, (int(self.width * 0.28) // 2) * 2)
-                fh_h = max(60, (int(self.height * 0.34) // 2) * 2)
+                fh_w = max(80, (int(self.width * (0.42 if overlay_style == "curved_visor" else 0.28)) // 2) * 2)
+                fh_h = max(60, (int(self.height * (0.46 if overlay_style == "curved_visor" else 0.34)) // 2) * 2)
                 fh_line_h = max(10, (int(fh_h * 0.08) // 2) * 2)
-                fh_var_exprs, fh_any_expr = build_flight_hud_enable_exprs(timeline, total_dur, max_overlay_time=credits_start)
+                fh_var_exprs, fh_any_expr = build_flight_hud_enable_exprs(timeline, total_dur, max_overlay_time=credits_start, overlay_style=overlay_style)
 
                 has_any_center_overlay = (
-                    not is_doom_active and not is_op_art_active and
-                    ((fh_any_expr != "0") or any(fh_var_exprs.get(v, "0") != "0" for v in (1, 2, 3, 4)))
+                    not is_cinematic and not is_doom_active and not is_op_art_active and
+                    ((fh_any_expr != "0") or any(fh_var_exprs.get(v, "0") != "0" for v in (1, 2, 3, 4, 5)))
                 )
                 if has_any_center_overlay:
-                    for v_id in (1, 2, 3, 4):
+                    for v_id in (1, 2, 3, 4, 5):
                         v_en = fh_var_exprs.get(v_id, "0")
                         if v_en == "0":
                             continue
@@ -2152,13 +2680,43 @@ class FxCompositor:
                     str(seg.get("theme", seg.get("assigned_theme", ""))).lower() in ("doom", "e1m1", "hell", "nukage") for seg in timeline
                 )
                 if is_doom_active:
-                    doom_sb_path = os.path.join(tmpdir, "doom_status_bar.png")
-                    create_doom_status_bar_png(self.width, self.height, doom_sb_path)
-                    filter_chains.append(
-                        f"movie='{doom_sb_path}',format=rgba,loop=-1:1:0,setpts=N/({self.fps}*TB)[doom_sb_src];"
-                        f"{current_v}[doom_sb_src]overlay=x=0:y=H-h:format=auto[v_doom_sb]"
-                    )
-                    current_v = "[v_doom_sb]"
+                    doom_sb_mov = os.path.join(tmpdir, "doom_status_bar.mov")
+                    try:
+                        create_doom_status_bar_anim(self.width, self.height, total_dur, doom_sb_mov, fps=2)
+                        filter_chains.append(
+                            f"movie='{doom_sb_mov}',format=rgba,setpts=PTS-STARTPTS[doom_sb_src];"
+                            f"{current_v}[doom_sb_src]overlay=x=0:y=H-h:format=auto:eof_action=repeat[v_doom_sb]"
+                        )
+                        current_v = "[v_doom_sb]"
+                    except Exception as e:
+                        print(f"[!] Warning: Animated DOOM status bar generation failed ({e}), falling back to static HUD...")
+                        doom_sb_path = os.path.join(tmpdir, "doom_status_bar.png")
+                        create_doom_status_bar_png(self.width, self.height, doom_sb_path)
+                        filter_chains.append(
+                            f"movie='{doom_sb_path}',format=rgba,loop=-1:1:0,setpts=N/({self.fps}*TB)[doom_sb_src];"
+                            f"{current_v}[doom_sb_src]overlay=x=0:y=H-h:format=auto[v_doom_sb]"
+                        )
+                        current_v = "[v_doom_sb]"
+
+                # 6d. Backrooms 1990s VHS Camcorder Status Overlay fallback (only when native pre-tape ntsc_vhs was not used)
+                if not use_native_ntsc_vhs and vhs_en != "0":
+                    vhs_mov_path = os.path.join(tmpdir, "backrooms_vhs_osd.mov")
+                    try:
+                        create_backrooms_vhs_osd_mov(
+                            self.width, self.height, total_dur, vhs_mov_path,
+                            active_intervals=vhs_ivs,
+                            top_inset=bar_h,
+                            bot_inset=bar_h,
+                            fps=2,
+                            seed=vhs_seed,
+                        )
+                        filter_chains.append(
+                            f"movie='{vhs_mov_path}',format=rgba,setpts=PTS-STARTPTS[br_vhs_src];"
+                            f"{current_v}[br_vhs_src]overlay=x=0:y=0:format=auto:eof_action=repeat:enable='{vhs_en}'[v_br_vhs]"
+                        )
+                        current_v = "[v_br_vhs]"
+                    except Exception as e:
+                        print(f"[!] Warning: Backrooms VHS camcorder OSD generation failed ({e})")
 
             # 7. Corner Visualizers (Smaller Colorful Spectrum Analyzer & Scrolling Playhead Waveform)
             if enable_visualizer:
@@ -2170,22 +2728,75 @@ class FxCompositor:
                     piano_w = max(72, (int(self.width * 0.22) // 2) * 2)
                     piano_h = max(36, (int(self.height * 0.12) // 2) * 2)
 
-                spec_w = max(72, (int(self.width * 0.22) // 2) * 2)
-                spec_h = max(34, (int(self.height * 0.11) // 2) * 2)
-                wave_w = max(72, (int(self.width * 0.22) // 2) * 2)
-                wave_h = max(32, (int(self.height * 0.10) // 2) * 2)
                 is_doom_mode = is_doom_active
                 pad_x = 8 if is_draft else 24
                 pad_y_top = 8 if is_draft else 22
-                pad_y_bot = max(8, int(self.height * 0.135)) if is_doom_mode else (8 if is_draft else 22)
+                pad_y_bot = max(8, int(self.height * 0.17)) if is_doom_mode else (8 if is_draft else 22)
 
-                spec_x, spec_y, spec_en = build_corner_overlay_exprs(timeline, "spec_corner", total_dur, pad_x, pad_y_top, pad_y_bot, max_overlay_time=credits_start)
-                wave_x, wave_y, wave_en = build_corner_overlay_exprs(timeline, "wave_corner", total_dur, pad_x, pad_y_top, pad_y_bot, max_overlay_time=credits_start)
-                piano_x, piano_y, piano_en = build_corner_overlay_exprs(timeline, "piano_corner", total_dur, pad_x, pad_y_top, pad_y_bot, max_overlay_time=credits_start)
+                cine_bb_exprs = None
+                cine_bb_intervals = None
+                bb_x = bb_y = bb_w = bb_h = 0
+                if overlay_style == "curved_visor":
+                    # Centered curved visor layout along the bottom canopy boundary
+                    wave_w = max(160, (int(self.width * 0.48) // 2) * 2)
+                    wave_h = max(24, (int(self.height * 0.07) // 2) * 2)
+                    wave_x = (self.width - wave_w) // 2
+                    wave_y = self.height - (wave_h + pad_y_bot + 10)
+                    wave_en = f"lt(t,{credits_start})"
 
-                # Pre-render 2D LUT PNG for colorful spectrum analyzer
+                    spec_w = max(120, (int(self.width * 0.36) // 2) * 2)
+                    spec_h = max(24, (int(self.height * 0.08) // 2) * 2)
+                    spec_x = (self.width - spec_w) // 2
+                    spec_y = self.height - (wave_h + spec_h + pad_y_bot + 18)
+                    spec_en = f"lt(t,{credits_start})"
+
+                    piano_w = max(120, (int(self.width * 0.24) // 2) * 2)
+                    piano_h = max(32, (int(self.height * 0.14) // 2) * 2)
+                    piano_x = pad_x
+                    piano_y = self.height - (piano_h + pad_y_bot + 10)
+                    piano_en = f"lt(t,{credits_start})"
+                elif is_cinematic:
+                    bottom_bar_mode = normalize_bottom_bar_mode(
+                        kwargs.get("bottom_bar") or cfg.get("overlays", {}).get("bottom_bar", "cycle")
+                    )
+                    cine_bb_exprs, cine_bb_intervals, _ = build_bottom_bar_enable_exprs(
+                        timeline, total_dur, max_overlay_time=credits_start, bottom_bar_mode=bottom_bar_mode
+                    )
+                    bb_pad_x = max(24 if is_draft else 72, int(self.width * 0.065))
+                    bb_w = max(100, ((self.width - 2 * bb_pad_x) // 2) * 2)
+                    bb_h = max(14, (int(bar_h * 0.78) // 2) * 2)
+                    bb_x = (self.width - bb_w) // 2
+                    bb_y = self.height - bar_h + (bar_h - bb_h) // 2
+
+                    wave_w, wave_h = bb_w, max(12, (int(bar_h * 0.62) // 2) * 2)
+                    wave_x = (self.width - wave_w) // 2
+                    wave_y = self.height - bar_h + (bar_h - wave_h) // 2
+                    wave_en = cine_bb_exprs.get("waveform", "0")
+
+                    spec_w = max(48, (int(self.width * 0.16) // 2) * 2)
+                    spec_h = max(32, (int(self.height * 0.10) // 2) * 2)
+                    spec_x = 0
+                    spec_y = 0
+                    spec_en = "0"
+
+                    piano_w = spec_w
+                    piano_h = spec_h
+                    piano_x = 0
+                    piano_y = 0
+                    piano_en = "0"
+                else:
+                    spec_w = max(72, (int(self.width * 0.22) // 2) * 2)
+                    spec_h = max(34, (int(self.height * 0.11) // 2) * 2)
+                    wave_w = max(72, (int(self.width * 0.22) // 2) * 2)
+                    wave_h = max(32, (int(self.height * 0.10) // 2) * 2)
+                    spec_x, spec_y, spec_en = build_corner_overlay_exprs(timeline, "spec_corner", total_dur, pad_x, pad_y_top, pad_y_bot, max_overlay_time=credits_start)
+                    wave_x, wave_y, wave_en = build_corner_overlay_exprs(timeline, "wave_corner", total_dur, pad_x, pad_y_top, pad_y_bot, max_overlay_time=credits_start)
+                    piano_x, piano_y, piano_en = build_corner_overlay_exprs(timeline, "piano_corner", total_dur, pad_x, pad_y_top, pad_y_bot, max_overlay_time=credits_start)
+
+                # Pre-render 2D LUT PNG for colorful spectrum analyzer (corner / curved_visor modes)
                 rainbow_path = os.path.join(tmpdir, "rainbow_lut.png")
-                create_spectrum_lut_png(spec_w, spec_h, rainbow_path, style=getattr(theme_profile, "spectrum_lut_style", "rainbow"), win_size=256)
+                if spec_en != "0":
+                    create_spectrum_lut_png(spec_w, spec_h, rainbow_path, style=getattr(theme_profile, "spectrum_lut_style", "rainbow"), win_size=256)
 
                 # Pre-render full-song waveform strip PNG so it scrolls smoothly past the center playhead
                 wave_colors = getattr(theme_profile, "waveform_colors", "0x00ff88|0x00e5ff")
@@ -2208,41 +2819,52 @@ class FxCompositor:
                 pps = max(20, min(int(wave_w / 2.4), int(26000 / max(1.0, total_dur))))
                 strip_w = max(64, int(round(total_dur * pps)))
                 wave_strip_path = os.path.join(tmpdir, "waveform_strip.png")
-                wp_cmd = [
-                    "ffmpeg", "-nostdin", "-y", "-loglevel", "error",
-                    "-t", str(round(total_dur, 3)),
-                    "-i", os.path.abspath(audio_path),
-                    "-filter_complex",
-                    f"[0:a]showwavespic=s={strip_w}x{wave_h}:colors={wave_colors}:scale=sqrt:split_channels=0,"
-                    f"format=rgba,pad=w=iw+{wave_w}:h=ih:x={wave_w // 2}:y=0:color=0x00000000[wp]",
-                    "-map", "[wp]", "-frames:v", "1",
-                    wave_strip_path
-                ]
-                subprocess.run(wp_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if wave_en != "0":
+                    wp_cmd = [
+                        "ffmpeg", "-nostdin", "-y", "-loglevel", "error",
+                        "-t", str(round(total_dur, 3)),
+                        "-i", os.path.abspath(audio_path),
+                        "-filter_complex",
+                        f"[0:a]showwavespic=s={strip_w}x{wave_h}:colors={wave_colors}:scale=sqrt:split_channels=0,"
+                        f"format=rgba,pad=w=iw+{wave_w}:h=ih:x={wave_w // 2}:y=0:color=0x00000000[wp]",
+                        "-map", "[wp]", "-frames:v", "1",
+                        wave_strip_path
+                    ]
+                    subprocess.run(wp_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
                 # 7a. Colorful Spectrum Analyzer (LUT masked by logarithmic frequency bars)
-                freq_f = (
-                    f"movie='{rainbow_path}',format=rgba,loop=-1:1:0,setpts=N/({self.fps}*TB)[spec_lut];"
-                    f"[1:a]showfreqs=s={spec_w}x{spec_h}:r={self.fps}:mode=bar:ascale=cbrt:fscale=log:"
-                    f"win_size=256:colors=0xffffff|0xffffff,format=gray[spec_mask];"
-                    f"[spec_lut][spec_mask]alphamerge[spec_bars];"
-                    f"color=c=0x050812@0.68:s={spec_w}x{spec_h}:r={self.fps},format=rgba[spec_bg];"
-                    f"[spec_bg][spec_bars]overlay=0:0:format=auto,"
-                    f"drawbox=x=0:y=0:w={spec_w}:h={spec_h}:color={spec_border}:t=1,format=yuva420p[freq]"
-                )
-                filter_chains.append(freq_f)
-                filter_chains.append(f"{current_v}[freq]overlay=x='{spec_x}':y='{spec_y}':enable='{spec_en}'[v_freq]")
-                current_v = "[v_freq]"
+                if spec_en != "0":
+                    freq_f = (
+                        f"movie='{rainbow_path}',format=rgba,loop=-1:1:0,setpts=N/({self.fps}*TB)[spec_lut];"
+                        f"[1:a]showfreqs=s={spec_w}x{spec_h}:r={self.fps}:mode=bar:ascale=cbrt:fscale=log:"
+                        f"win_size=256:colors=0xffffff|0xffffff,format=gray[spec_mask];"
+                        f"[spec_lut][spec_mask]alphamerge[spec_bars];"
+                        f"color=c=0x050812@0.68:s={spec_w}x{spec_h}:r={self.fps},format=rgba[spec_bg];"
+                        f"[spec_bg][spec_bars]overlay=0:0:format=auto,"
+                        f"drawbox=x=0:y=0:w={spec_w}:h={spec_h}:color={spec_border}:t=1,format=yuva420p[freq]"
+                    )
+                    filter_chains.append(freq_f)
+                    filter_chains.append(f"{current_v}[freq]overlay=x='{spec_x}':y='{spec_y}':enable='{spec_en}'[v_freq]")
+                    current_v = "[v_freq]"
 
                 # 7b. Scrolling Waveform (always scrolls the current audio past the center playhead)
-                if os.path.exists(wave_strip_path):
-                    wave_f = (
-                        f"movie='{wave_strip_path}',format=rgba,loop=-1:1:0,setpts=N/({self.fps}*TB)[wp_strip];"
-                        f"color=c=0x050812@0.68:s={wave_w}x{wave_h}:r={self.fps},format=rgba[wave_bg];"
-                        f"[wave_bg][wp_strip]overlay=x='-{pps}*t':y=0:format=auto,"
-                        f"drawbox=x={wave_w // 2}:y=0:w=2:h={wave_h}:color={wave_playhead}:t=fill,"
-                        f"drawbox=x=0:y=0:w={wave_w}:h={wave_h}:color={wave_border}:t=1,format=yuva420p[wave]"
-                    )
+                if os.path.exists(wave_strip_path) and wave_en != "0":
+                    if is_cinematic:
+                        wave_f = (
+                            f"movie='{wave_strip_path}',format=rgba,loop=-1:1:0,setpts=N/({self.fps}*TB)[wp_strip];"
+                            f"color=c=0x000000@0.0:s={wave_w}x{wave_h}:r={self.fps},format=rgba[wave_bg];"
+                            f"[wave_bg][wp_strip]overlay=x='-{pps}*t':y=0:format=auto,"
+                            f"drawbox=x={wave_w // 2}:y=0:w=2:h={wave_h}:color={wave_playhead}:t=fill,"
+                            f"format=yuva420p[wave]"
+                        )
+                    else:
+                        wave_f = (
+                            f"movie='{wave_strip_path}',format=rgba,loop=-1:1:0,setpts=N/({self.fps}*TB)[wp_strip];"
+                            f"color=c=0x050812@0.68:s={wave_w}x{wave_h}:r={self.fps},format=rgba[wave_bg];"
+                            f"[wave_bg][wp_strip]overlay=x='-{pps}*t':y=0:format=auto,"
+                            f"drawbox=x={wave_w // 2}:y=0:w=2:h={wave_h}:color={wave_playhead}:t=fill,"
+                            f"drawbox=x=0:y=0:w={wave_w}:h={wave_h}:color={wave_border}:t=1,format=yuva420p[wave]"
+                        )
                     filter_chains.append(wave_f)
                     filter_chains.append(f"{current_v}[wave]overlay=x='{wave_x}':y='{wave_y}':enable='{wave_en}'[v_wave]")
                     current_v = "[v_wave]"
@@ -2269,6 +2891,97 @@ class FxCompositor:
                             f"{current_v}[piano]overlay=x='{piano_x}':y='{piano_y}':enable='{piano_en}'[v_piano]"
                         )
                         current_v = "[v_piano]"
+
+                # 7d. Cycling Cinematic Bottom-Bar Visualizers (FFT Spectrum, Horizontal Piano Roll, Musical Score, Stereo VU)
+                if is_cinematic and cine_bb_exprs is not None:
+                    bb_audio_cache = None
+                    need_audio = (cine_bb_exprs.get("spectrum", "0") != "0") or (cine_bb_exprs.get("stereo_vu", "0") != "0")
+                    if need_audio:
+                        bb_audio_cache = _load_stereo_audio_float(audio_path, total_dur)
+
+                    # Mode 2: Live Segmented FFT Spectrum Bars
+                    bb_spec_en = cine_bb_exprs.get("spectrum", "0")
+                    if bb_spec_en != "0":
+                        bb_spec_mov = os.path.join(tmpdir, "bb_fft_spectrum.mov")
+                        try:
+                            create_bottom_fft_spectrum_mov(
+                                bb_w, bb_h, total_dur, audio_path, bb_spec_mov,
+                                active_intervals=cine_bb_intervals.get("spectrum", []),
+                                fps=min(self.fps, 15),
+                                audio_cache=bb_audio_cache,
+                            )
+                            filter_chains.append(
+                                f"movie='{bb_spec_mov}',format=rgba,setpts=PTS-STARTPTS[bb_spec_src];"
+                                f"{current_v}[bb_spec_src]overlay=x={bb_x}:y={bb_y}:format=auto:eof_action=repeat:enable='{bb_spec_en}'[v_bb_spec]"
+                            )
+                            current_v = "[v_bb_spec]"
+                        except Exception as e:
+                            print(f"[!] Warning: Bottom-bar FFT spectrum generation failed ({e})")
+
+                    # Mode 3: Horizontal MIDI Piano Roll
+                    bb_pr_en = cine_bb_exprs.get("piano_roll", "0")
+                    if bb_pr_en != "0":
+                        bb_pr_strip = os.path.join(tmpdir, "bb_pr_strip.png")
+                        bb_pr_frame = os.path.join(tmpdir, "bb_pr_frame.png")
+                        try:
+                            pps_pr, _ = create_bottom_piano_roll_assets(
+                                bb_w, bb_h, total_dur, midi_analysis, bb_pr_strip, bb_pr_frame
+                            )
+                            filter_chains.append(
+                                f"movie='{bb_pr_strip}',format=rgba,loop=-1:1:0,setpts=N/({self.fps}*TB)[bb_pr_st];"
+                                f"movie='{bb_pr_frame}',format=rgba,loop=-1:1:0,setpts=N/({self.fps}*TB)[bb_pr_fr];"
+                                f"color=c=0x0c101a@0.92:s={bb_w}x{bb_h}:r={self.fps},format=rgba[bb_pr_bg];"
+                                f"[bb_pr_bg][bb_pr_st]overlay=x='-{pps_pr}*t':y=0:format=auto[bb_pr_sc];"
+                                f"[bb_pr_sc][bb_pr_fr]overlay=0:0:format=auto,format=yuva420p[bb_pr]"
+                            )
+                            filter_chains.append(
+                                f"{current_v}[bb_pr]overlay=x={bb_x}:y={bb_y}:enable='{bb_pr_en}'[v_bb_pr]"
+                            )
+                            current_v = "[v_bb_pr]"
+                        except Exception as e:
+                            print(f"[!] Warning: Bottom-bar piano roll generation failed ({e})")
+
+                    # Mode 4: Scrolling Musical Score (5-Line Stave)
+                    bb_sc_en = cine_bb_exprs.get("musical_score", "0")
+                    if bb_sc_en != "0":
+                        bb_sc_strip = os.path.join(tmpdir, "bb_sc_strip.png")
+                        bb_sc_frame = os.path.join(tmpdir, "bb_sc_frame.png")
+                        try:
+                            pps_sc, _ = create_bottom_musical_score_assets(
+                                bb_w, bb_h, total_dur, midi_analysis, bb_sc_strip, bb_sc_frame
+                            )
+                            filter_chains.append(
+                                f"movie='{bb_sc_strip}',format=rgba,loop=-1:1:0,setpts=N/({self.fps}*TB)[bb_sc_st];"
+                                f"movie='{bb_sc_frame}',format=rgba,loop=-1:1:0,setpts=N/({self.fps}*TB)[bb_sc_fr];"
+                                f"color=c=0xffffff@1.0:s={bb_w}x{bb_h}:r={self.fps},format=rgba[bb_sc_bg];"
+                                f"[bb_sc_bg][bb_sc_st]overlay=x='-{pps_sc}*t':y=0:format=auto[bb_sc_mid];"
+                                f"[bb_sc_mid][bb_sc_fr]overlay=0:0:format=auto,format=yuva420p[bb_sc]"
+                            )
+                            filter_chains.append(
+                                f"{current_v}[bb_sc]overlay=x={bb_x}:y={bb_y}:enable='{bb_sc_en}'[v_bb_sc]"
+                            )
+                            current_v = "[v_bb_sc]"
+                        except Exception as e:
+                            print(f"[!] Warning: Bottom-bar musical score generation failed ({e})")
+
+                    # Mode 5: Stereo LED / VU Level Meters
+                    bb_vu_en = cine_bb_exprs.get("stereo_vu", "0")
+                    if bb_vu_en != "0":
+                        bb_vu_mov = os.path.join(tmpdir, "bb_stereo_vu.mov")
+                        try:
+                            create_bottom_stereo_vu_mov(
+                                bb_w, bb_h, total_dur, audio_path, bb_vu_mov,
+                                active_intervals=cine_bb_intervals.get("stereo_vu", []),
+                                fps=min(self.fps, 15),
+                                audio_cache=bb_audio_cache,
+                            )
+                            filter_chains.append(
+                                f"movie='{bb_vu_mov}',format=rgba,setpts=PTS-STARTPTS[bb_vu_src];"
+                                f"{current_v}[bb_vu_src]overlay=x={bb_x}:y={bb_y}:format=auto:eof_action=repeat:enable='{bb_vu_en}'[v_bb_vu]"
+                            )
+                            current_v = "[v_bb_vu]"
+                        except Exception as e:
+                            print(f"[!] Warning: Bottom-bar stereo VU generation failed ({e})")
 
             # 8. Terminal End Credits
             if credits_enabled:
@@ -2324,10 +3037,20 @@ class FxCompositor:
             cmd.append(os.path.abspath(output_path))
 
             print(f"[*] Rendering synchronized music video to {output_path}...")
-            res = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-            if res.returncode != 0:
-                print(f"[!] FFmpeg error details:\n{res.stderr}")
-                raise RuntimeError(f"FFmpeg render failed with exit code {res.returncode}")
+            popen_kwargs = {"start_new_session": True} if sys.platform != "win32" else {}
+            fproc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, **popen_kwargs)
+            register_process(fproc)
+            try:
+                _, stderr_out = fproc.communicate()
+            except KeyboardInterrupt:
+                cleanup_all_processes(verbose=True)
+                raise
+            finally:
+                unregister_process(fproc)
+
+            if fproc.returncode != 0:
+                print(f"[!] FFmpeg error details:\n{stderr_out}")
+                raise RuntimeError(f"FFmpeg render failed with exit code {fproc.returncode}")
 
             print(f"[+] Successfully generated: {output_path}")
             return output_path

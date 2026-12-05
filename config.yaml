@@ -13,7 +13,9 @@ video:
   default_themes:                   # Visual themes to cycle through
     - "space"
   # Available themes: space, spaceships, trippy, synthwave, vector_arcade,
-  #                   prismatic, quantum, landscape, backrooms, op_art, doom, story
+  #                   prismatic, quantum, landscape, backrooms, op_art, doom,
+  #                   spectrum_city, note_highway, turntable, wipeout_circuit,
+  #                   glider_recon, mainframe_vault, modular_rack
 
 # Terminal End Credits
 # Displayed in a monospace retro terminal box at the end of the video.
@@ -74,6 +76,10 @@ effects:
     enabled: true                   # Spectrum analyzer and scrolling waveform
   hud:
     enabled: true                   # On-screen telemetry and section markers
+  vhs:
+    enabled: true                   # Physics-based ntsc-rs C VHS engine on backrooms segments
+    preset_path: "assets/ntsc_backrooms_vhs.json"
+    # Optional overrides (defaults come from preset_path): tape_speed (sp/lp/ep), bandwidth_scale, luma_smear, use_field
 
 # ==============================================================================
 # Telemetry & HUD Overlay Text Templates
@@ -81,6 +87,8 @@ effects:
 # All text overlays support replaceable tags (e.g. __COORDS__, __RANGE__, __TARGET__, etc.)
 # which are populated with realtime flight and telemetry data.
 overlays:
+  style: "cinematic_letterbox"     # Options: cinematic_letterbox (clean anamorphic letterbox), corners, curved_visor
+  bottom_bar: "cycle"              # Options: cycle (rotates waveform, spectrum, piano_roll, musical_score, stereo_vu), or a single mode
   # Planetary Orbital Intercept Telemetry HUD (Corner Box)
   planet_orbital:
     header: "[ HUD // NAV-ORBITAL INTERCEPT ]            SYS.STAT: __SYS_STAT__"

@@ -298,3 +298,77 @@ class MidiAnalysis:
                 hasher.update(f"{span[0]:.2f}:{span[2]}:{span[4]}".encode("utf-8"))
         self.midi_hash = hasher.hexdigest()
         self.seed = int(self.midi_hash[:8], 16)
+
+
+def slice_midi_notes_for_segment(
+    midi_analysis,
+    start_time,
+    duration,
+    lookahead_sec=8.0,
+    lookbehind_sec=4.0,
+    num_lanes=5,
+):
+    """
+    Slices MIDI note_spans for a clip window and maps pitches onto highway lanes.
+    Returns a list of (rel_start, rel_end, lane, velocity, midi_note, channel) tuples
+    relative to start_time, or None if midi_analysis has no note_spans.
+    """
+    note_spans = getattr(midi_analysis, "note_spans", None)
+    if not note_spans:
+        return None
+
+    try:
+        from .config import get_config
+        trigger_ch = int(get_config().get("midi", {}).get("trigger_channel", 16) or 16)
+    except Exception:
+        trigger_ch = 16
+
+    non_trigger = [
+        sp for sp in note_spans
+        if not (trigger_ch > 0 and (sp[4] + 1) == trigger_ch)
+    ]
+    if not non_trigger:
+        non_trigger = list(note_spans)
+
+    # Prefer melodic/harmonic notes over GM drum channel 9 when melodic notes exist
+    melodic = [sp for sp in non_trigger if sp[4] != 9]
+    active_pool = melodic if melodic else non_trigger
+
+    min_note = min(sp[2] for sp in active_pool)
+    max_note = max(sp[2] for sp in active_pool)
+    pitch_span = max_note - min_note
+
+    def _note_to_lane(note_num):
+        if pitch_span <= 0:
+            return int(note_num) % num_lanes
+        if pitch_span < num_lanes:
+            return int(note_num - min_note) % num_lanes
+        return min(num_lanes - 1, int(((note_num - min_note) * num_lanes) / float(pitch_span + 1)))
+
+    win_start = float(start_time) - float(lookbehind_sec)
+    win_end = float(start_time) + float(duration) + float(lookahead_sec)
+
+    sliced = []
+    last_by_lane = {}
+    for st, en, note_num, vel, ch in active_pool:
+        if en < win_start or st > win_end:
+            continue
+        rel_start = round(float(st) - float(start_time), 4)
+        rel_end = round(max(float(st) + 0.08, float(en)) - float(start_time), 4)
+        lane = _note_to_lane(note_num)
+        vel_r = round(float(vel), 3)
+        entry = (rel_start, rel_end, lane, vel_r, int(note_num), int(ch))
+
+        # Deduplicate near-simultaneous identical-lane triggers to prevent overlapping geometry
+        prev_idx = last_by_lane.get(lane)
+        if prev_idx is not None and abs(sliced[prev_idx][0] - rel_start) < 0.025:
+            prev = sliced[prev_idx]
+            if (rel_end - rel_start) > (prev[1] - prev[0]) or vel_r > prev[3]:
+                sliced[prev_idx] = entry
+            continue
+
+        last_by_lane[lane] = len(sliced)
+        sliced.append(entry)
+
+    return sliced
+
