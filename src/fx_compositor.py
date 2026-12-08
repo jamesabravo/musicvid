@@ -2617,6 +2617,10 @@ class FxCompositor:
             # Ensure non-overlapping corner assignments for HUD, Spectrum, and Waveform
             ensure_segment_corners(timeline)
 
+            is_doom_active = (getattr(theme_profile, "id", "").lower() in ("doom", "e1m1", "hell", "nukage")) or any(
+                str(seg.get("theme", seg.get("assigned_theme", ""))).lower() in ("doom", "e1m1", "hell", "nukage") for seg in timeline
+            )
+
             # 6. Cyberpunk HUD Telemetry Debug & Center Flight HUD (after shake so HUD never shakes)
             if enable_hud:
                 # 6a. Spaceship Debug HUD & Realtime Scrolling MIDI Monitor in random corners
@@ -2625,9 +2629,6 @@ class FxCompositor:
                 filter_chains.append(f"{current_v}ass='{hud_ass_path}'[hud_debug]")
                 current_v = "[hud_debug]"
 
-                is_doom_active = (getattr(theme_profile, "id", "").lower() in ("doom", "e1m1", "hell", "nukage")) or any(
-                    str(seg.get("theme", seg.get("assigned_theme", ""))).lower() in ("doom", "e1m1", "hell", "nukage") for seg in timeline
-                )
                 is_op_art_active = (getattr(theme_profile, "id", "").lower() in ("op_art", "opart")) or any(
                     str(seg.get("theme", seg.get("assigned_theme", ""))).lower() in ("op_art", "opart") for seg in timeline
                 )
@@ -2676,9 +2677,6 @@ class FxCompositor:
                         current_v = "[v_fh_line]"
 
                 # 6c. Classic 1993 DOOM Status Bar (if in DOOM mode)
-                is_doom_active = (getattr(theme_profile, "id", "").lower() in ("doom", "e1m1", "hell", "nukage")) or any(
-                    str(seg.get("theme", seg.get("assigned_theme", ""))).lower() in ("doom", "e1m1", "hell", "nukage") for seg in timeline
-                )
                 if is_doom_active:
                     doom_sb_mov = os.path.join(tmpdir, "doom_status_bar.mov")
                     try:
@@ -2728,7 +2726,7 @@ class FxCompositor:
                     piano_w = max(72, (int(self.width * 0.22) // 2) * 2)
                     piano_h = max(36, (int(self.height * 0.12) // 2) * 2)
 
-                is_doom_mode = is_doom_active
+                is_doom_mode = enable_hud and is_doom_active
                 pad_x = 8 if is_draft else 24
                 pad_y_top = 8 if is_draft else 22
                 pad_y_bot = max(8, int(self.height * 0.17)) if is_doom_mode else (8 if is_draft else 22)

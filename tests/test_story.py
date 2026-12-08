@@ -624,6 +624,69 @@ class TestStoryPipeline(unittest.TestCase):
             self.assertNotIn("bg_lightning_emit", script_off)
             self.assertNotIn("BackgroundLightningBolt_", script_off)
 
+    def test_blue_mask_transparent_window_with_hud(self):
+        """Blue (0x0000FF) mask acts as transparent window cutout with holographic HUD overlay."""
+        from PIL import Image
+        import numpy as np
+        from src.storymask import process_plate_sequence
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plate_path = os.path.join(tmpdir, "cockpit.png")
+            out_dir = os.path.join(tmpdir, "out")
+            arr = np.zeros((240, 320, 4), dtype=np.uint8)
+            arr[:, :, :3] = (30, 35, 42)
+            arr[:, :, 3] = 255
+            # Red window on left, Blue HUD window in center
+            arr[20:100, 15:90, :3] = (255, 0, 0)
+            arr[40:200, 100:240, :3] = (0, 0, 255)
+            Image.fromarray(arr, mode="RGBA").save(plate_path)
+
+            res = process_plate_sequence(
+                input_path=plate_path,
+                output_dir=out_dir,
+                total_frames=2,
+                fps=15,
+                duration=0.2,
+                glass_opacity=0.0,
+            )
+            self.assertGreater(res["window_pixels"], 0)
+            self.assertEqual(len(res["terminals"]), 1)
+            self.assertEqual(res["terminals"][0]["mask"], "blue")
+
+            out_arr = np.array(Image.open(res["first_frame_path"]).convert("RGBA"))
+            # Red window should be transparent
+            self.assertEqual(int(out_arr[60, 50, 3]), 0)
+            # Blue region should have both transparent background pixels and glowing HUD pixels
+            blue_region_alpha = out_arr[45:195, 105:235, 3]
+            self.assertTrue(np.any(blue_region_alpha == 0))
+            self.assertTrue(np.any(blue_region_alpha > 100))
+
+            # Also verify draft mode (downscaling >640px plate after pre-keying) preserves the blue HUD
+            draft_plate = os.path.join(tmpdir, "cockpit_hd.png")
+            draft_out = os.path.join(tmpdir, "out_draft")
+            arr_hd = np.zeros((576, 1024, 4), dtype=np.uint8)
+            arr_hd[:, :, :3] = (30, 35, 42)
+            arr_hd[:, :, 3] = 255
+            arr_hd[40:200, 40:250, :3] = (255, 0, 0)
+            arr_hd[150:420, 360:660, :3] = (0, 0, 255)
+            Image.fromarray(arr_hd, mode="RGBA").save(draft_plate)
+            res_draft = process_plate_sequence(
+                input_path=draft_plate,
+                output_dir=draft_out,
+                total_frames=2,
+                fps=15,
+                duration=0.2,
+                glass_opacity=0.0,
+                is_draft=True,
+            )
+            self.assertEqual(len(res_draft["terminals"]), 1)
+            self.assertEqual(res_draft["terminals"][0]["mask"], "blue")
+            draft_arr = np.array(Image.open(res_draft["first_frame_path"]).convert("RGBA"))
+            self.assertTrue(np.any(draft_arr[:, :, 3] > 100))
+            # Check inside the downscaled blue region (~62.5% of 1024x576 -> 640x360)
+            self.assertTrue(np.any(draft_arr[100:250, 230:400, 3] > 100))
+            self.assertTrue(np.any(draft_arr[100:250, 230:400, 3] == 0))
+
 
 if __name__ == "__main__":
     unittest.main()

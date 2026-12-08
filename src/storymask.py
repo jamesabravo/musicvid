@@ -8,7 +8,7 @@ Recognizes standard mask colors on story-specified artwork plates (e.g. terminal
   - 0x00FFFF (Cyan): Main Information / Alert Display (primary scene text only, e.g. "WARNING: SHIP DETECTED").
   - 0xFF00FF (Magenta): Video Monitor (perspective-mapped external video clip playback, e.g. /tmp/crowd.mp4).
   - 0xFFFF00 (Yellow): Indicator LEDs / Alarm Lights (beat-synced flashing lights).
-  - 0x0000FF (Blue): Secondary Holograms / Radar Reticles.
+  - 0x0000FF (Blue): Transparent HUD Window (alpha cutout showing background/theme behind it, with optional cockpit/tactical HUD overlay).
 """
 
 from collections import deque
@@ -59,84 +59,80 @@ def detect_color_masks(arr: np.ndarray) -> Dict[str, np.ndarray]:
     }
 
 
-def apply_red_window_cutout(
+def _apply_channel_window_cutout(
     rgba: np.ndarray,
-    is_red: np.ndarray,
+    is_mask: np.ndarray,
+    channel_idx: int = 0,
     glass_opacity: float = 0.05,
 ) -> np.ndarray:
     """
-    Converts red-keyed window regions to transparency while removing anti-aliased
-    red border fringes and despilling/clearing RGB channels so no red halo leaks
-    through feathering or Blender bilinear texture filtering.
+    Converts a single primary-color mask (Red: channel 0, Blue: channel 2) into
+    transparency while removing anti-aliased border fringes and despilling/clearing
+    RGB channels so no color halo leaks through feathering or Blender bilinear filtering.
     """
     out = np.copy(rgba)
-    if not np.any(is_red):
+    if not np.any(is_mask):
         return out
 
-    r = out[:, :, 0].astype(np.float32)
-    g = out[:, :, 1].astype(np.float32)
-    b = out[:, :, 2].astype(np.float32)
-    max_gb = np.maximum(g, b)
-    red_excess = np.maximum(0.0, r - max_gb)
-    red_ratio = red_excess / np.maximum(r, 1.0)
+    other_idxs = [i for i in range(3) if i != channel_idx]
+    c_val = out[:, :, channel_idx].astype(np.float32)
+    other_a = out[:, :, other_idxs[0]].astype(np.float32)
+    other_b = out[:, :, other_idxs[1]].astype(np.float32)
+    max_other = np.maximum(other_a, other_b)
+    excess = np.maximum(0.0, c_val - max_other)
+    ratio = excess / np.maximum(c_val, 1.0)
 
-    # Dilate red mask to isolate only the boundary region where anti-aliased or
-    # feathered red brush spill occurs (avoids touching legitimate warm artwork elsewhere).
-    red_u8 = (is_red * 255).astype(np.uint8)
-    red_pil = Image.fromarray(red_u8)
-    dilated_inner = np.array(red_pil.filter(ImageFilter.MaxFilter(9))) > 0
-    dilated_outer = np.array(red_pil.filter(ImageFilter.MaxFilter(17))) > 0
-    near_ring = dilated_inner & (~is_red)
+    # Dilate mask to isolate only the boundary region where anti-aliased or
+    # feathered brush spill occurs (avoids touching legitimate artwork elsewhere).
+    mask_u8 = (is_mask * 255).astype(np.uint8)
+    mask_pil = Image.fromarray(mask_u8)
+    dilated_inner = np.array(mask_pil.filter(ImageFilter.MaxFilter(9))) > 0
+    dilated_outer = np.array(mask_pil.filter(ImageFilter.MaxFilter(17))) > 0
+    near_ring = dilated_inner & (~is_mask)
     outer_ring = dilated_outer & (~dilated_inner)
 
-    # Soft matte in the boundary ring for anti-aliased / feathered red-blended pixels:
-    # - Inner ring (1-4 px): catches both light/mid blends and dark red-on-black blends.
-    # - Outer ring (5-8 px): stricter red_ratio threshold to catch wide feathered brush halos
-    #   without eating into warm skin tones or brown/orange artwork.
-    ring_matte = np.zeros(is_red.shape, dtype=np.float32)
-    is_red_fringe = (
+    ring_matte = np.zeros(is_mask.shape, dtype=np.float32)
+    is_fringe = (
         near_ring & (
-            ((red_excess > 24.0) & (red_ratio > 0.32))
-            | ((r > 22.0) & (red_ratio > 0.65))
+            ((excess > 24.0) & (ratio > 0.32))
+            | ((c_val > 22.0) & (ratio > 0.65))
         )
     ) | (
         outer_ring & (
-            ((red_excess > 30.0) & (red_ratio > 0.52))
-            | ((r > 28.0) & (red_ratio > 0.72))
+            ((excess > 30.0) & (ratio > 0.52))
+            | ((c_val > 28.0) & (ratio > 0.72))
         )
     )
-    if np.any(is_red_fringe):
-        matte_from_excess = np.clip((red_excess - 16.0) / 140.0, 0.0, 1.0)
+    if np.any(is_fringe):
+        matte_from_excess = np.clip((excess - 16.0) / 140.0, 0.0, 1.0)
         matte_from_dark = np.where(
-            red_ratio > 0.65,
-            np.clip((r - 18.0) / 60.0, 0.0, 1.0),
+            ratio > 0.65,
+            np.clip((c_val - 18.0) / 60.0, 0.0, 1.0),
             0.0,
         )
-        ring_matte[is_red_fringe] = np.maximum(
-            matte_from_excess[is_red_fringe],
-            matte_from_dark[is_red_fringe],
+        ring_matte[is_fringe] = np.maximum(
+            matte_from_excess[is_fringe],
+            matte_from_dark[is_fringe],
         )
 
-    # Despill residual red tint on red-dominant pixels in both rings
+    # Despill residual tint on dominant pixels in both rings
     despill_mask = (
-        (near_ring & (red_excess > 8.0) & (red_ratio > 0.22))
-        | (outer_ring & (red_excess > 14.0) & (red_ratio > 0.45))
+        (near_ring & (excess > 8.0) & (ratio > 0.22))
+        | (outer_ring & (excess > 14.0) & (ratio > 0.45))
     )
     if np.any(despill_mask):
-        # Pull R down to max(G, B) so remaining semi-transparent edge pixels stay neutral
-        despill_strength = np.clip((red_ratio - 0.22) / 0.35, 0.0, 1.0)
-        new_r = r - red_excess * despill_strength
-        out[:, :, 0] = np.where(despill_mask, np.clip(new_r, 0, 255), r).astype(np.uint8)
+        despill_strength = np.clip((ratio - 0.22) / 0.35, 0.0, 1.0)
+        new_c = c_val - excess * despill_strength
+        out[:, :, channel_idx] = np.where(despill_mask, np.clip(new_c, 0, 255), c_val).astype(np.uint8)
 
-    # Combine hard red mask + soft fringe matte and apply gentle feathering
-    combined_matte = np.maximum(is_red.astype(np.float32), ring_matte)
+    # Combine hard mask + soft fringe matte and apply gentle feathering
+    combined_matte = np.maximum(is_mask.astype(np.float32), ring_matte)
     matte_pil = Image.fromarray(np.clip(combined_matte * 255.0, 0, 255).astype(np.uint8))
-    red_feather = np.array(matte_pil.filter(ImageFilter.GaussianBlur(radius=0.6)), dtype=np.float32) / 255.0
-    red_feather = np.maximum(combined_matte, red_feather)
+    feather = np.array(matte_pil.filter(ImageFilter.GaussianBlur(radius=0.6)), dtype=np.float32) / 255.0
+    feather = np.maximum(combined_matte, feather)
 
-    # Replace pure-red RGB inside keyed-out areas BEFORE alpha is applied so neither
-    # feathering nor Blender's bilinear filtering can ever sample (255, 0, 0).
-    keyed_pixels = is_red | (ring_matte >= 0.85)
+    # Replace masked RGB inside keyed-out areas BEFORE alpha is applied
+    keyed_pixels = is_mask | (ring_matte >= 0.85)
     if glass_opacity > 1e-4:
         out[keyed_pixels, 0] = 14
         out[keyed_pixels, 1] = 22
@@ -146,9 +142,27 @@ def apply_red_window_cutout(
         out[keyed_pixels, 1] = 0
         out[keyed_pixels, 2] = 0
 
-    alpha_ch = 1.0 - red_feather * (1.0 - glass_opacity)
+    alpha_ch = 1.0 - feather * (1.0 - glass_opacity)
     out[:, :, 3] = np.clip(out[:, :, 3].astype(np.float32) * alpha_ch, 0, 255).astype(np.uint8)
     return out
+
+
+def apply_red_window_cutout(
+    rgba: np.ndarray,
+    is_red: np.ndarray,
+    glass_opacity: float = 0.05,
+) -> np.ndarray:
+    """Converts red-keyed (0xFF0000) window regions to transparency with fringe despill."""
+    return _apply_channel_window_cutout(rgba, is_red, channel_idx=0, glass_opacity=glass_opacity)
+
+
+def apply_blue_window_cutout(
+    rgba: np.ndarray,
+    is_blue: np.ndarray,
+    glass_opacity: float = 0.05,
+) -> np.ndarray:
+    """Converts blue-keyed (0x0000FF) HUD window regions to transparency with fringe despill."""
+    return _apply_channel_window_cutout(rgba, is_blue, channel_idx=2, glass_opacity=glass_opacity)
 
 
 def extract_connected_components(mask: np.ndarray, min_pixels: int = 50) -> List[np.ndarray]:
@@ -489,7 +503,7 @@ def render_terminal_spectrum(
     if audio_samples is not None and len(audio_samples) > 2048:
         # Real audio FFT around time t
         center_samp = int(t * sr)
-        n_fft = 1024
+        n_fft = 2048
         s0 = max(0, center_samp - n_fft // 2)
         s1 = min(len(audio_samples), s0 + n_fft)
         chunk = audio_samples[s0:s1]
@@ -500,7 +514,12 @@ def render_terminal_spectrum(
         f_edges = np.geomspace(40.0, min(14000.0, sr * 0.48), n_bars + 1)
         for b in range(n_bars):
             m = (freqs >= f_edges[b]) & (freqs < f_edges[b + 1])
-            val = float(np.mean(fft_vals[m])) if np.any(m) else 0.0
+            if np.any(m):
+                val = float(np.mean(fft_vals[m]))
+            else:
+                # Narrow low-frequency log bands can fall between discrete FFT bins; interpolate.
+                f_center = math.sqrt(f_edges[b] * f_edges[b + 1])
+                val = float(np.interp(f_center, freqs, fft_vals))
             norm_val = min(1.0, math.log10(1.0 + val * 12.0) / 2.2)
             amps.append(norm_val)
     else:
@@ -636,6 +655,217 @@ def render_terminal_musical_score(
             draw.line([(nx + 4, ny), (nx + 4, ny - 14)], fill=head_col, width=1)
 
     return im
+
+
+def _sample_audio_energy(
+    t: float,
+    audio_samples: Optional[np.ndarray] = None,
+    sr: int = 22050,
+) -> float:
+    """Returns normalized [0.0, 1.0] RMS audio energy around time t."""
+    if audio_samples is not None and len(audio_samples) > 512:
+        center = int(t * sr)
+        half_win = max(256, sr // 30)
+        s0 = max(0, center - half_win)
+        s1 = min(len(audio_samples), center + half_win)
+        if s1 > s0:
+            rms = float(np.sqrt(np.mean(np.square(audio_samples[s0:s1]))))
+            return min(1.0, rms * 3.2)
+    return 0.45 + 0.35 * math.sin(t * 3.1)
+
+
+def render_hud_overlay(
+    w: int,
+    h: int,
+    t: float,
+    duration: float,
+    audio_samples: Optional[np.ndarray] = None,
+    sr: int = 22050,
+    style: str = "cockpit",
+    title: Optional[str] = None,
+    lines: Optional[List[str]] = None,
+) -> Image.Image:
+    """
+    Renders a transparent holographic cockpit / tactical HUD overlay for 0x0000FF
+    blue-masked windows. The background remains transparent so the 3D scene or
+    backdrop behind the window shows through cleanly.
+    """
+    im_fg = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(im_fg)
+
+    cyan = (75, 240, 255, 225)
+    cyan_mid = (55, 210, 240, 155)
+    cyan_dim = (40, 175, 215, 90)
+    amber = (255, 190, 55, 225)
+    amber_dim = (235, 160, 45, 140)
+
+    energy = _sample_audio_energy(t, audio_samples, sr)
+    cx = w * 0.5
+    cy = h * 0.46
+    min_dim = float(min(w, h))
+    lw = max(1, int(round(min_dim / 180.0)))
+    lw_bold = max(2, int(round(min_dim / 110.0)))
+
+    try:
+        f_sm = ImageFont.truetype(DEFAULT_FONT_PATH, max(7, int(min_dim * 0.036)))
+        f_xs = ImageFont.truetype(DEFAULT_FONT_PATH, max(6, int(min_dim * 0.028)))
+    except Exception:
+        f_sm = ImageFont.load_default()
+        f_xs = f_sm
+
+    # 1. Top Heading / Compass Tape
+    bar_y = int(h * 0.09)
+    bar_x0 = int(w * 0.24)
+    bar_x1 = int(w * 0.76)
+    draw.line([(bar_x0, bar_y), (bar_x1, bar_y)], fill=amber_dim, width=lw)
+    hdg_deg = (t * 8.0) % 360.0
+    tick_span = bar_x1 - bar_x0
+    for i in range(-8, 9):
+        tx = int(cx + i * (tick_span / 16.0) - ((t * 14.0) % (tick_span / 16.0)))
+        if bar_x0 <= tx <= bar_x1:
+            th = int(min_dim * (0.026 if i % 4 == 0 else 0.014))
+            draw.line([(tx, bar_y - th), (tx, bar_y)], fill=amber if i % 4 == 0 else cyan_mid, width=lw)
+    # Center heading chevron & readout
+    draw.polygon(
+        [(cx, bar_y + 2), (cx - 4, bar_y + 7), (cx + 4, bar_y + 7)],
+        fill=amber,
+    )
+    hdg_txt = f"{int(hdg_deg):03d}"
+    draw.text((int(cx - 10), int(bar_y + 9)), hdg_txt, fill=amber, font=f_xs)
+    if title:
+        draw.text((int(cx - len(title) * 3), int(h * 0.025)), str(title)[:24], fill=cyan, font=f_xs)
+
+    # 2. Side Telemetry Columns (left & right)
+    left_lines = (lines[:4] if lines else [
+        f"VEL {1200 + int(energy * 140):04d}",
+        f"ALT {5000 + int(math.sin(t * 0.7) * 180):04d}",
+        "TRK LOCKED",
+        f"SYS {int(92 + energy * 7):02d}%",
+    ])
+    right_lines = (lines[4:8] if (lines and len(lines) > 4) else [
+        "ORBITAL SYNC",
+        f"VEC {math.degrees(math.sin(t * 0.5)) % 360:05.1f}",
+        "NAV ONLINE",
+        "SHIELD OK",
+    ])
+    for idx, txt in enumerate(left_lines):
+        ty = int(h * 0.14 + idx * max(9, int(min_dim * 0.055)))
+        draw.text((int(w * 0.04), ty), str(txt)[:18], fill=cyan_mid, font=f_xs)
+    for idx, txt in enumerate(right_lines):
+        ty = int(h * 0.14 + idx * max(9, int(min_dim * 0.055)))
+        draw.text((int(w * 0.76), ty), str(txt)[:18], fill=cyan_mid if idx % 2 == 0 else amber_dim, font=f_xs)
+
+    # 3. Central Orbital / Attitude Reticle
+    r_outer = min_dim * 0.29
+    r_inner = min_dim * 0.21
+    # Left & Right curved attitude brackets
+    box_out = [cx - r_outer, cy - r_outer, cx + r_outer, cy + r_outer]
+    draw.arc(box_out, start=132, end=228, fill=amber, width=lw_bold)
+    draw.arc(box_out, start=312, end=48, fill=amber, width=lw_bold)
+    box_in = [cx - r_inner, cy - r_inner, cx + r_inner, cy + r_inner]
+    draw.arc(box_in, start=142, end=218, fill=cyan, width=lw)
+    draw.arc(box_in, start=322, end=38, fill=cyan, width=lw)
+    draw.arc(box_in, start=235, end=305, fill=cyan_dim, width=lw)
+
+    # Radial degree ticks along outer arcs
+    for deg in range(-40, 45, 10):
+        for side in (0.0, 180.0):
+            ang = math.radians(deg + side)
+            t_in = r_outer * 0.92
+            t_out = r_outer * (1.06 if deg % 20 == 0 else 1.01)
+            x0, y0 = cx + math.cos(ang) * t_in, cy + math.sin(ang) * t_in
+            x1, y1 = cx + math.cos(ang) * t_out, cy + math.sin(ang) * t_out
+            draw.line([(x0, y0), (x1, y1)], fill=amber_dim if deg % 20 == 0 else cyan_dim, width=lw)
+
+    # Tilted orbital ellipses (animated precession)
+    tilt1 = -0.35 + 0.08 * math.sin(t * 0.6)
+    tilt2 = 0.42 + 0.06 * math.cos(t * 0.5)
+    for tilt, rx, ry, col in (
+        (tilt1, r_outer * 0.88, r_outer * 0.34, cyan),
+        (tilt2, r_outer * 0.72, r_outer * 0.26, cyan_mid),
+    ):
+        pts = []
+        cos_t, sin_t = math.cos(tilt), math.sin(tilt)
+        for step in range(49):
+            a = (step / 48.0) * math.tau
+            ex, ey = math.cos(a) * rx, math.sin(a) * ry
+            px = cx + ex * cos_t - ey * sin_t
+            py = cy + ex * sin_t + ey * cos_t
+            pts.append((px, py))
+        draw.line(pts, fill=col, width=lw)
+
+    # Diagonal vector line & moving orbital target dot
+    vec_ang = math.radians(-38.0 + 6.0 * math.sin(t * 0.8))
+    vx0, vy0 = cx - math.cos(vec_ang) * r_outer * 0.82, cy - math.sin(vec_ang) * r_outer * 0.82
+    vx1, vy1 = cx + math.cos(vec_ang) * r_outer * 0.82, cy + math.sin(vec_ang) * r_outer * 0.82
+    draw.line([(vx0, vy0), (vx1, vy1)], fill=amber_dim, width=lw)
+
+    orb_a = t * 1.4
+    ox_l, oy_l = math.cos(orb_a) * r_outer * 0.88, math.sin(orb_a) * r_outer * 0.34
+    dot_x = cx + ox_l * math.cos(tilt1) - oy_l * math.sin(tilt1)
+    dot_y = cy + ox_l * math.sin(tilt1) + oy_l * math.cos(tilt1)
+    dot_r = max(2, int(min_dim * 0.015))
+    draw.ellipse([dot_x - dot_r, dot_y - dot_r, dot_x + dot_r, dot_y + dot_r], fill=amber)
+
+    # Center crosshair
+    ch_g = min_dim * 0.025
+    ch_l = min_dim * 0.065
+    draw.line([(cx - ch_l, cy), (cx - ch_g, cy)], fill=cyan, width=lw)
+    draw.line([(cx + ch_g, cy), (cx + ch_l, cy)], fill=cyan, width=lw)
+    draw.line([(cx, cy - ch_l), (cx, cy - ch_g)], fill=cyan, width=lw)
+    draw.line([(cx, cy + ch_g), (cx, cy + ch_l)], fill=cyan, width=lw)
+    draw.ellipse([cx - ch_g * 0.4, cy - ch_g * 0.4, cx + ch_g * 0.4, cy + ch_g * 0.4], outline=amber, width=lw)
+
+    # 4. Bottom 3-Gauge Cluster (Speed Dial, Attitude Sphere, Shield Emblem)
+    g_y = h * 0.80
+    g_r = min_dim * 0.095
+    # 4a. Left Gauge: Speed / Thrust Dial
+    g1_x = w * 0.25
+    draw.arc([g1_x - g_r, g_y - g_r, g1_x + g_r, g_y + g_r], start=135, end=45, fill=cyan, width=lw_bold)
+    draw.arc([g1_x - g_r * 0.72, g_y - g_r * 0.72, g1_x + g_r * 0.72, g_y + g_r * 0.72], start=150, end=30, fill=amber_dim, width=lw)
+    needle_ang = math.radians(135.0 + 270.0 * (0.25 + 0.65 * energy))
+    draw.line(
+        [(g1_x, g_y), (g1_x + math.cos(needle_ang) * g_r * 0.82, g_y + math.sin(needle_ang) * g_r * 0.82)],
+        fill=amber,
+        width=lw_bold,
+    )
+    draw.text((int(g1_x - g_r * 0.7), int(g_y + g_r * 0.85)), f"{int(420 + energy * 380)} M/S", fill=cyan_mid, font=f_xs)
+
+    # 4b. Center Gauge: Artificial Horizon / Attitude Sphere
+    g2_x = cx
+    draw.ellipse([g2_x - g_r, g_y - g_r, g2_x + g_r, g_y + g_r], outline=cyan, width=lw_bold)
+    draw.arc([g2_x - g_r * 0.85, g_y - g_r * 0.85, g2_x + g_r * 0.85, g_y + g_r * 0.85], start=180, end=360, fill=cyan_mid, width=lw)
+    draw.arc([g2_x - g_r * 0.85, g_y - g_r * 0.85, g2_x + g_r * 0.85, g_y + g_r * 0.85], start=0, end=180, fill=amber_dim, width=lw)
+    roll = 0.22 * math.sin(t * 1.1)
+    hr_dx = math.cos(roll) * g_r * 0.88
+    hr_dy = math.sin(roll) * g_r * 0.88
+    draw.line([(g2_x - hr_dx, g_y - hr_dy), (g2_x + hr_dx, g_y + hr_dy)], fill=amber, width=lw_bold)
+    for p_off in (-0.42, 0.42):
+        px_c = g2_x - math.sin(roll) * g_r * p_off
+        py_c = g_y + math.cos(roll) * g_r * p_off
+        draw.line([(px_c - hr_dx * 0.4, py_c - hr_dy * 0.4), (px_c + hr_dx * 0.4, py_c + hr_dy * 0.4)], fill=cyan_mid, width=lw)
+
+    # 4c. Right Gauge: Shield / Hull Hex Emblem
+    g3_x = w * 0.75
+    draw.ellipse([g3_x - g_r, g_y - g_r, g3_x + g_r, g_y + g_r], outline=cyan_dim, width=lw)
+    shield_pts = [
+        (g3_x, g_y - g_r * 0.68),
+        (g3_x + g_r * 0.56, g_y - g_r * 0.32),
+        (g3_x + g_r * 0.46, g_y + g_r * 0.34),
+        (g3_x, g_y + g_r * 0.70),
+        (g3_x - g_r * 0.46, g_y + g_r * 0.34),
+        (g3_x - g_r * 0.56, g_y - g_r * 0.32),
+    ]
+    draw.polygon(shield_pts, outline=cyan, width=lw_bold)
+    draw.line([(g3_x, g_y - g_r * 0.45), (g3_x, g_y + g_r * 0.45)], fill=amber_dim, width=lw)
+    draw.line([(g3_x - g_r * 0.32, g_y), (g3_x + g_r * 0.32, g_y)], fill=amber_dim, width=lw)
+
+    # Soft holographic phosphor bloom behind crisp HUD lines
+    im_glow = im_fg.filter(ImageFilter.GaussianBlur(radius=1.3))
+    arr_glow = np.array(im_glow, dtype=np.float32)
+    arr_glow[:, :, 3] *= 0.65
+    im_glow = Image.fromarray(np.clip(arr_glow, 0, 255).astype(np.uint8), mode="RGBA")
+    return Image.alpha_composite(im_glow, im_fg)
 
 
 def find_perspective_coeffs(pb, pa):
@@ -907,20 +1137,36 @@ def process_plate_sequence(
     im_raw = Image.open(input_path).convert("RGBA")
     img_w, img_h = im_raw.size
 
-    # In draft mode, key & despill the red window cutout at full resolution BEFORE
-    # bilinear downscaling so 0xFF0000 never smears into adjacent foreground pixels.
+    # In draft mode, key & despill red/blue window cutouts at full resolution BEFORE
+    # bilinear downscaling so 0xFF0000 / 0x0000FF never smear into adjacent foreground pixels.
     pre_keyed_red_pixels = None
+    pre_keyed_blue_pixels = None
+    pre_keyed_blue_mask = None
     if is_draft and max(img_w, img_h) > 640:
         arr_full = np.array(im_raw)
-        full_red = detect_color_masks(arr_full)["red"]
+        full_masks = detect_color_masks(arr_full)
+        full_red = full_masks["red"]
+        full_blue = full_masks["blue"]
         pre_keyed_red_pixels = int(np.sum(full_red))
+        pre_keyed_blue_pixels = int(np.sum(full_blue))
         if pre_keyed_red_pixels > 0:
             arr_full = apply_red_window_cutout(arr_full, full_red, glass_opacity=glass_opacity)
+        if pre_keyed_blue_pixels > 0:
+            arr_full = apply_blue_window_cutout(arr_full, full_blue, glass_opacity=glass_opacity)
+        if pre_keyed_red_pixels > 0 or pre_keyed_blue_pixels > 0:
             im_raw = Image.fromarray(arr_full, mode="RGBA")
         scale_factor = 640.0 / float(max(img_w, img_h))
         new_w = int(img_w * scale_factor)
         new_h = int(img_h * scale_factor)
         im_raw = im_raw.resize((new_w, new_h), Image.Resampling.BILINEAR)
+        if pre_keyed_blue_pixels > 0:
+            pre_keyed_blue_mask = (
+                np.array(
+                    Image.fromarray((full_blue * 255).astype(np.uint8)).resize(
+                        (new_w, new_h), Image.Resampling.NEAREST
+                    )
+                ) > 127
+            )
 
     arr_raw = np.array(im_raw)
     img_h, img_w, _ = arr_raw.shape
@@ -931,16 +1177,27 @@ def process_plate_sequence(
     is_cyan = masks["cyan"]
     is_magenta = masks["magenta"]
     is_yellow = masks["yellow"]
+    is_blue = pre_keyed_blue_mask if pre_keyed_blue_mask is not None else masks["blue"]
 
-    # 1. Base Plate & Red Window Cutout (with edge fringe removal & red despill)
+    # 1. Base Plate & Red/Blue Window Cutout (with edge fringe removal & despill)
     base_rgba = np.copy(arr_raw)
     base_rgba[is_green | is_cyan | is_magenta] = screen_base_color
-    if pre_keyed_red_pixels is None:
+    if pre_keyed_red_pixels is None or np.any(is_red):
         base_rgba = apply_red_window_cutout(base_rgba, is_red, glass_opacity=glass_opacity)
-    elif np.any(is_red):
-        base_rgba = apply_red_window_cutout(base_rgba, is_red, glass_opacity=glass_opacity)
+    if pre_keyed_blue_pixels is None or np.any(is_blue):
+        base_rgba = apply_blue_window_cutout(base_rgba, is_blue, glass_opacity=glass_opacity)
+    if np.any(is_red) and np.any(is_blue):
+        # Clear anti-aliased Red<->Blue boundary seam pixels (purple blends from JPEG/brush edges)
+        r_dil = np.array(Image.fromarray((is_red * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(5))) > 0
+        b_dil = np.array(Image.fromarray((is_blue * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(5))) > 0
+        rb_seam = r_dil & b_dil & (~is_red) & (~is_blue) & (arr_raw[:, :, 1] < 60)
+        if np.any(rb_seam):
+            base_rgba[rb_seam, :3] = (14, 22, 30) if glass_opacity > 1e-4 else (0, 0, 0)
+            base_rgba[rb_seam, 3] = int(round(glass_opacity * 255.0))
 
-    window_pixel_count = pre_keyed_red_pixels if pre_keyed_red_pixels is not None else int(np.sum(is_red))
+    red_count = pre_keyed_red_pixels if pre_keyed_red_pixels is not None else int(np.sum(is_red))
+    blue_count = pre_keyed_blue_pixels if pre_keyed_blue_pixels is not None else int(np.sum(is_blue))
+    window_pixel_count = red_count + blue_count
 
     im_base = Image.fromarray(base_rgba, mode="RGBA")
 
@@ -989,10 +1246,12 @@ def process_plate_sequence(
         im_base = Image.alpha_composite(im_base, btn_glow)
         im_base = Image.alpha_composite(im_base, button_overlay)
 
-    # 3. Extract Cyan (0x00FFFF main text), Magenta (0xFF00FF video monitor), and Green (0x00FF00 visualizers/debug)
+    # 3. Extract Cyan (0x00FFFF main text), Magenta (0xFF00FF video monitor),
+    #    Green (0x00FF00 visualizers/debug), and Blue (0x0000FF transparent HUD windows)
     cyan_comps = extract_connected_components(is_cyan, min_pixels=80)
     magenta_comps = extract_connected_components(is_magenta, min_pixels=80)
     green_comps = extract_connected_components(is_green, min_pixels=80)
+    blue_comps = extract_connected_components(is_blue, min_pixels=80)
     terminal_meta = []
     screen_targets = []
 
@@ -1163,8 +1422,63 @@ def process_plate_sequence(
             "video_path": mon_video_path,
         })
 
+    # 3d. Blue screens (0x0000FF): transparent HUD window (cockpit/tactical overlay)
+    for b_idx, pts in enumerate(blue_comps):
+        tl, tr, br, bl = extract_trapezoid_corners(pts)
+        term_idx = len(terminal_meta)
+        terminal_meta.append({
+            "index": term_idx,
+            "mask": "blue",
+            "pixel_count": len(pts),
+            "corners": {
+                "tl": tl.tolist(),
+                "tr": tr.tolist(),
+                "br": br.tolist(),
+                "bl": bl.tolist(),
+            },
+        })
+
+        cfg = {}
+        if terminal_configs:
+            for k in ("blue", "hud"):
+                if k in terminal_configs and isinstance(terminal_configs[k], dict):
+                    cfg = terminal_configs[k]
+                    break
+            if not cfg and b_idx in terminal_configs:
+                cfg = terminal_configs[b_idx]
+
+        hud_mode = str(cfg.get("mode") or cfg.get("style") or "cockpit").strip().lower()
+        if cfg.get("enabled", True) is False or hud_mode in ("none", "off", "disabled"):
+            continue
+
+        w_screen = max(96, int(max(np.linalg.norm(tr - tl), np.linalg.norm(br - bl))))
+        h_screen = max(72, int(max(np.linalg.norm(bl - tl), np.linalg.norm(br - tr))))
+        pb = [(0, 0), (w_screen, 0), (w_screen, h_screen), (0, h_screen)]
+        pa = [tuple(tl), tuple(tr), tuple(br), tuple(bl)]
+        coeffs = find_perspective_coeffs(pb, pa)
+
+        screen_targets.append({
+            "index": term_idx,
+            "mask": "blue",
+            "mode": "hud",
+            "style": hud_mode,
+            "w": w_screen,
+            "h": h_screen,
+            "coeffs": coeffs,
+            "header": cfg.get("header") or cfg.get("title"),
+            "lines": cfg.get("lines"),
+        })
+
     def _render_screen_target(st: Dict[str, Any], t_sec: float, frame_idx: int = 0) -> Image.Image:
         m = st["mode"]
+        if m == "hud":
+            return render_hud_overlay(
+                st["w"], st["h"], t_sec, duration,
+                audio_samples=audio_samples, sr=target_sr,
+                style=st.get("style", "cockpit"),
+                title=st.get("header"),
+                lines=st.get("lines"),
+            )
         if m == "video":
             v_frames = st.get("video_frames") or []
             if v_frames:
@@ -1272,6 +1586,7 @@ def process_plate(
     is_red = masks["red"]
     is_green = masks["green"]
     is_yellow = masks["yellow"]
+    is_blue = masks["blue"]
 
     # 1. Base Plate & Screen fill
     base_rgba = np.copy(arr)
@@ -1351,8 +1666,9 @@ def process_plate(
     im_base = Image.alpha_composite(im_base, im_glow)
     im_base = Image.alpha_composite(im_base, im_ov)
 
-    # 3. Apply Window Cutout to Red Mask (with edge fringe removal & red despill)
+    # 3. Apply Window Cutout to Red & Blue Masks (with edge fringe removal & despill)
     arr_final = apply_red_window_cutout(np.array(im_base), is_red, glass_opacity=glass_opacity)
+    arr_final = apply_blue_window_cutout(arr_final, is_blue, glass_opacity=glass_opacity)
 
     # 4. Extract Yellow LED / Button positions & render illuminated button glow
     yellow_pts = np.where(is_yellow)
@@ -1414,5 +1730,5 @@ def process_plate(
         "height": img_h,
         "terminals": terminal_meta,
         "leds": led_coords,
-        "window_pixels": int(np.sum(is_red)),
+        "window_pixels": int(np.sum(is_red | is_blue)),
     }

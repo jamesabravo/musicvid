@@ -208,7 +208,9 @@ def generate_scene(ctx: Dict[str, Any]) -> str:
                 f"Storymask scene monitor video not found: {raw_video!r} (art_dir={art_dir!r})"
             )
 
-    terminals_config = scene_meta.get("terminals", {})
+    terminals_config = dict(scene_meta.get("terminals", {}) or {})
+    if isinstance(scene_meta.get("hud"), dict) and "hud" not in terminals_config and "blue" not in terminals_config:
+        terminals_config["hud"] = scene_meta["hud"]
     # Format terminal lines dictionary: {0: [...], 1: [...], 2: [...]}
     formatted_terminals = {}
     if "main" in terminals_config:
