@@ -2504,9 +2504,17 @@ class FxCompositor:
             concat_manifest = os.path.join(tmpdir, "concat.txt")
             with open(concat_manifest, "w") as f:
                 f.write("ffconcat version 1.0\n")
-                for _, path, dur in rendered_segs:
+                cum_frames = 0
+                cum_target_t = 0.0
+                for seg_idx, path, dur in rendered_segs:
+                    seg_meta = timeline[seg_idx] if 0 <= seg_idx < len(timeline) else {}
+                    cum_target_t = float(seg_meta.get("end_time", cum_target_t + dur))
+                    target_cum_frames = max(cum_frames + 1, int(round(cum_target_t * self.fps)))
+                    seg_frames = target_cum_frames - cum_frames
+                    cum_frames = target_cum_frames
                     f.write(f"file '{path}'\n")
-                    f.write(f"outpoint {round(dur, 3)}\n")
+                    f.write(f"outpoint {(seg_frames - 0.5) / float(self.fps):.6f}\n")
+                    f.write(f"duration {seg_frames / float(self.fps):.6f}\n")
 
             bpm = max(40.0, float(getattr(midi_analysis, "bpm", 120.0) or 120.0))
             beat_sec = round(60.0 / bpm, 4)

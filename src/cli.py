@@ -101,7 +101,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "-themes", "--themes",
         default=None,
-        help="Comma-separated list of visual themes (e.g. space, spaceships, trippy, synthwave, vector_arcade, prismatic, quantum, landscape, backrooms, op_art, doom, spectrum_city, note_highway, turntable, wipeout_circuit, glider_recon, mainframe_vault, modular_rack)",
+        help="Comma-separated list of visual themes (e.g. space, spaceships, dark_nebula, dark_vortex, trippy, synthwave, vector_arcade, prismatic, quantum, landscape, backrooms, op_art, doom, spectrum_city, note_highway, turntable, wipeout_circuit, glider_recon, mainframe_vault, modular_rack)",
     )
     parser.add_argument(
         "-palette", "--palette",
@@ -287,6 +287,10 @@ def parse_args(argv=None):
             norm = "mainframe_vault"
         elif any(k in tl for k in ("modular_rack", "modular", "eurorack", "sampler", "patchbay", "synth_rack", "studio_rack")):
             norm = "modular_rack"
+        elif any(k in tl for k in ("dark_nebula", "storm_nebula", "thunder_nebula", "witch_space")):
+            norm = "dark_nebula"
+        elif any(k in tl for k in ("dark_vortex", "eclipse_vortex", "black_hole", "event_horizon", "dark_wormhole")):
+            norm = "dark_vortex"
         elif any(k in tl for k in ("op_art", "opart", "grid_tunnel", "insanity", "geometry_insanity", "bw_grid", "optical", "grid")):
             norm = "op_art"
         elif any(k in tl for k in ("trippy", "psychedelic", "acid", "kaleidoscope", "mandala", "vortex")):

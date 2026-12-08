@@ -21,8 +21,6 @@ elif scene_type == "starfield_warp":
     space_mode = 5
 elif scene_type == "spaceships":
     space_mode = 6 + (clip_idx % 3)
-elif scene_type == "planet_flyby":
-    space_mode = 9
 elif scene_type == "planets":
     space_mode = clip_idx % 5
 else:
@@ -614,7 +612,7 @@ elif space_mode == 7:
 
     target.location = (lead_x, jump_y + 10.0, lead_z)
 
-elif space_mode == 8:
+else:
     # Mode 8: Spaceships Overtaking Viewer (Close Parallax Flybys roaring from behind camera)
     # Randomizes starting points, approach angles, passing distance, speed, banking, and trajectories
     clip_rnd = random.Random(c_seed * 37781 + 801)
@@ -717,136 +715,5 @@ elif space_mode == 8:
             s_root.rotation_euler = (pitch, roll, 0.0)
             s_root.keyframe_insert('location', frame=f)
             s_root.keyframe_insert('rotation_euler', frame=f)
-
-elif space_mode == 9:
-    # Mode 9: High-Speed Wormhole Planetary Flyby (whipping past varied planets & moons at warp speed)
-    # Mixes filled polygons, pure wireframes, and hybrid solid+wireframe bodies with at least one planet always visible.
-    clip_rnd = random.Random(c_seed * 31337 + 907)
-    start_y = offset_y - 18.0
-    travel_dist = 180.0 + 80.0 * speed_factor
-    make_warp_starfield(count=7200, travel_dist=travel_dist + 60.0, seed=c_seed * 73 + 907)
-
-    cam_data.lens_unit = 'MILLIMETERS'
-    cam_data.lens = 26.0
-    target.location = (offset_x, start_y + travel_dist + 10000.0, offset_z)
-
-    roll_dir = 1 if (clip_idx % 2 == 0) else -1
-    total_roll_rad = math.radians((110.0 + 55.0 * speed_factor) * roll_dir)
-    for f in range(1, total_f + 1):
-        tau = (f - 1) / max(1, total_f - 1)
-        y_val = start_y + travel_dist * tau
-        x_val = offset_x + 1.35 * math.sin(tau * math.tau * 1.2)
-        z_val = offset_z + 0.85 * math.cos(tau * math.tau * 0.9)
-        cam.location = (x_val, y_val, z_val)
-        cam.keyframe_insert('location', frame=f)
-
-        cam_lens.rotation_euler = (0.0, 0.0, total_roll_rad * tau)
-        cam_lens.keyframe_insert('rotation_euler', frame=f)
-
-    style_cycle = ["solid", "wire", "hybrid"]
-    clip_rnd.shuffle(style_cycle)
-
-    num_planets = 18
-    y_span = travel_dist + 45.0
-    for b_i in range(num_planets):
-        b_seed = c_seed * 89 + b_i * 23 + 907
-        b_rnd = random.Random(b_seed)
-        size_tier = b_i % 3
-        if size_tier == 0:
-            b_rad = round(b_rnd.uniform(0.55, 0.95), 3)   # Small moon / dwarf planet
-        elif size_tier == 1:
-            b_rad = round(b_rnd.uniform(1.30, 2.25), 3)   # Medium terrestrial / ice world
-        else:
-            b_rad = round(b_rnd.uniform(2.60, 4.10), 3)   # Large gas giant
-
-        has_ring = (b_rad >= 1.35) and (b_i % 2 == 0 or b_rad >= 2.6)
-        safe_clearance = b_rad * (2.65 if has_ring else 1.45) + 1.8
-
-        tau_b = (b_i + 0.35) / float(num_planets)
-        by = round(start_y + 12.0 + tau_b * y_span + b_rnd.uniform(-1.5, 1.5), 3)
-        corridor_x = offset_x + 1.35 * math.sin(tau_b * math.tau * 1.2)
-        corridor_z = offset_z + 0.85 * math.cos(tau_b * math.tau * 0.9)
-
-        # Spread around the wormhole perimeter so planets streak past on all sides
-        perim_ang = b_i * 2.15 + b_rnd.uniform(-0.35, 0.35)
-        lat_dist = safe_clearance + b_rnd.uniform(0.6, 3.6)
-        bx = round(corridor_x + math.cos(perim_ang) * lat_dist, 3)
-        bz = round(corridor_z + math.sin(perim_ang) * lat_dist * 0.80, 3)
-        b_loc = (bx, by, bz)
-
-        style_kind = style_cycle[b_i % 3]
-        is_uv = (b_i % 2 == 0)
-        if style_kind == "wire":
-            p_obj = add_planet_or_moon(
-                b_rad, b_loc, b_seed, is_uv=is_uv, subdivisions=2,
-                force_pure_wire=True, force_solid_poly=False, spin_deg=120.0
-            )
-        elif style_kind == "solid":
-            p_obj = add_planet_or_moon(
-                b_rad, b_loc, b_seed, is_uv=is_uv, subdivisions=3,
-                force_pure_wire=False, force_solid_poly=True, spin_deg=110.0
-            )
-            for ch in list(p_obj.children):
-                if ch.name.endswith("_WireCage"):
-                    bpy.data.objects.remove(ch, do_unlink=True)
-        else:
-            p_obj = add_planet_or_moon(
-                b_rad, b_loc, b_seed, is_uv=is_uv, subdivisions=2,
-                force_pure_wire=False, force_solid_poly=True, spin_deg=130.0
-            )
-            if not any(ch.name.endswith("_WireCage") for ch in p_obj.children):
-                bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=b_rad * 1.015, location=(0.0, 0.0, 0.0))
-                cage_obj = bpy.context.active_object
-                cage_obj.name = p_obj.name + "_WireCage"
-                cage_obj.parent = p_obj
-                cage_obj.color = get_random_color(b_seed + 53)
-                w_mod = cage_obj.modifiers.new('W_Overlay', 'WIREFRAME')
-                w_mod.use_replace = True
-                w_mod.use_even_offset = False
-                w_mod.thickness = 0.015
-                link_hierarchy_to_celestial(cage_obj)
-
-        if has_ring:
-            rt_x = b_rnd.uniform(45.0, 74.0)
-            rt_y = b_rnd.uniform(-34.0, 34.0)
-            ring_pure_wire = (style_kind == "wire") or (style_kind == "hybrid")
-            add_flat_planetary_ring(
-                b_rad * 1.38, b_rad * 2.55, b_loc, (rt_x, rt_y), c_seed * 97 + b_i * 19,
-                force_pure_wire=ring_pure_wire, force_solid_poly=(style_kind == "solid")
-            )
-
-        if b_rad >= 2.6:
-            m_rad = round(b_rad * b_rnd.uniform(0.18, 0.28), 3)
-            side_sign = 1.0 if math.cos(perim_ang) >= 0 else -1.0
-            m_loc = (
-                round(bx + side_sign * b_rad * 1.85, 3),
-                round(by - b_rad * 0.9, 3),
-                round(bz + b_rnd.uniform(-1.2, 1.2), 3),
-            )
-            add_planet_or_moon(
-                m_rad, m_loc, b_seed + 41, is_uv=(not is_uv), subdivisions=2,
-                force_pure_wire=(style_kind != "wire"), force_solid_poly=(style_kind == "wire"),
-                spin_deg=150.0
-            )
-
-    # Distant giant anchor planets ahead so at least one planet is always visible at the end of the run
-    for a_i, (a_dist, a_rad, a_ang, a_style) in enumerate((
-        (travel_dist + 75.0, 5.2, 0.45, "hybrid"),
-        (travel_dist + 110.0, 6.8, -2.35, "solid"),
-    )):
-        a_seed = c_seed * 131 + a_i * 37 + 907
-        a_loc = (
-            round(offset_x + math.cos(a_ang) * (a_rad * 1.8 + 4.0), 3),
-            round(start_y + a_dist, 3),
-            round(offset_z + math.sin(a_ang) * (a_rad * 1.4 + 2.5), 3),
-        )
-        add_planet_or_moon(
-            a_rad, a_loc, a_seed, is_uv=(a_i == 0), subdivisions=3,
-            force_pure_wire=False, force_solid_poly=True, spin_deg=80.0
-        )
-        add_flat_planetary_ring(
-            a_rad * 1.4, a_rad * 2.5, a_loc, (58.0, -24.0 if a_i == 0 else 28.0), a_seed + 19,
-            force_pure_wire=(a_style == "hybrid"), force_solid_poly=(a_style == "solid")
-        )
 
 '''

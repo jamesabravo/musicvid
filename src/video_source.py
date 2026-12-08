@@ -52,6 +52,10 @@ def slugify(text):
         return "mainframe_vault"
     if any(k in tl for k in ("modular_rack", "modular", "eurorack", "sampler", "patchbay", "synth_rack", "studio_rack")):
         return "modular_rack"
+    if any(k in tl for k in ("dark_nebula", "storm_nebula", "thunder_nebula", "witch_space")):
+        return "dark_nebula"
+    if any(k in tl for k in ("dark_vortex", "eclipse_vortex", "black_hole", "event_horizon", "dark_wormhole")):
+        return "dark_vortex"
     if any(k in tl for k in ("op_art", "opart", "grid_tunnel", "insanity", "geometry_insanity", "bw_grid", "optical", "grid")):
         return "op_art"
     if any(k in tl for k in ("note_highway", "highway", "synthwave_highway", "guitar_hero", "laser_track", "notetrack")):

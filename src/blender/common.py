@@ -167,8 +167,8 @@ if scene_type in ("backrooms", "doom", "storymask"):
 
 # Half of the renders are 100% full solid 3D renders lit by 1 or 2 simulated Sun light sources (unless pure starfield warp)
 # doom, backrooms, turntable, and dedicated EEVEE themes manage their own lighting rigs
-_custom_lit_themes = ("doom", "backrooms", "turntable", "wipeout_circuit", "glider_recon", "mainframe_vault", "modular_rack", "storymask", "twist_tunnel")
-is_full_solid_clip = (clip_idx % 2 == 0) and not is_starfield_warp and scene_type not in _custom_lit_themes and scene_type != "planet_flyby"
+_custom_lit_themes = ("doom", "backrooms", "turntable", "wipeout_circuit", "glider_recon", "mainframe_vault", "modular_rack", "storymask", "twist_tunnel", "dark_nebula", "dark_vortex")
+is_full_solid_clip = (clip_idx % 2 == 0) and not is_starfield_warp and scene_type not in _custom_lit_themes
 num_suns = 1 if (clip_idx % 4 == 0) else 2
 
 # Add Camera Rig (with TRACK_TO constraint) & Child Camera Lens (for forward-axis roll on flythroughs)
@@ -218,7 +218,7 @@ orbit_pivot = bpy.data.objects.new("OrbitPivot", None)
 scene.collection.objects.link(orbit_pivot)
 orbit_pivot.location = (offset_x, offset_y, offset_z)
 
-if scene_type not in ("landscape", "synthwave", "vector_arcade", "prismatic", "quantum", "spectrum_city", "note_highway", "turntable", "wipeout_circuit", "glider_recon", "mainframe_vault", "modular_rack", "storymask", "twist_tunnel"):
+if scene_type not in ("landscape", "synthwave", "vector_arcade", "prismatic", "quantum", "spectrum_city", "note_highway", "turntable", "wipeout_circuit", "glider_recon", "mainframe_vault", "modular_rack", "storymask", "twist_tunnel", "dark_nebula", "dark_vortex"):
     con = cam.constraints.new('TRACK_TO')
     con.target = target
     con.track_axis = 'TRACK_NEGATIVE_Z'
@@ -1101,7 +1101,7 @@ if fx_mode == "fov_zoom":
 
 # 2. Compositor Post-Processing Nodes (bpy.types.CompositorNode*) & Volumetric/Atmospheric FX
 has_spaceship_scene = (scene_type == "spaceships") or (scene_type == "space" and space_mode in (6, 7, 8))
-needs_engine_bloom = has_spaceship_scene or (fx_mode == "bloom_glare") or is_starfield_warp or (scene_type in ("trippy", "op_art", "doom", "backrooms", "wipeout_circuit", "glider_recon", "mainframe_vault", "modular_rack", "storymask", "twist_tunnel"))
+needs_engine_bloom = has_spaceship_scene or (fx_mode == "bloom_glare") or is_starfield_warp or (scene_type in ("trippy", "op_art", "doom", "backrooms", "wipeout_circuit", "glider_recon", "mainframe_vault", "modular_rack", "storymask", "twist_tunnel", "dark_nebula", "dark_vortex"))
 needs_layer_comp = (len(celestial_col.objects) > 0 and len(foreground_col.objects) > 0)
 has_bg_image = bool(bg_image_path) and os.path.isfile(bg_image_path)
 
@@ -1477,6 +1477,22 @@ if has_bg_image or needs_layer_comp or needs_engine_bloom or fx_mode in (
                 _safe_glare(g_bloom, glare_type='Bloom', quality='High', threshold=0.55, strength=0.50, size=0.60)
                 ng.links.new(cur_img, g_bloom.inputs['Image'])
                 cur_img = g_bloom.outputs['Image']
+
+            elif scene_type in ("dark_nebula", "dark_vortex"):
+                # Calibrated low-key moody EEVEE AgX bloom (preserves pitch-black silhouettes & highlights sheet-lightning flashes)
+                g_bloom = ng.nodes.new('CompositorNodeGlare')
+                _dn_thr = 0.38 if scene_type == "dark_nebula" else 0.42
+                _safe_glare(g_bloom, glare_type='Bloom', quality='High', threshold=_dn_thr, strength=0.30, size=0.68)
+                if 'Saturation' in g_bloom.inputs:
+                    try: g_bloom.inputs['Saturation'].default_value = 1.12
+                    except Exception: pass
+                ng.links.new(cur_img, g_bloom.inputs['Image'])
+                cur_img = g_bloom.outputs['Image']
+
+                ld = ng.nodes.new('CompositorNodeLensdist')
+                _safe_lensdist(ld, distortion=-0.012, dispersion=0.008, fit=True)
+                ng.links.new(cur_img, ld.inputs['Image'])
+                cur_img = ld.outputs['Image']
 
             elif scene_type in ("wipeout_circuit", "mainframe_vault", "modular_rack"):
                 # Calibrated EEVEE AgX neon bloom (+ subtle 4-point streaks for wipeout & mainframe)

@@ -50,6 +50,8 @@ def _segment_midi_notes(theme_name, midi_analysis, start_time, duration):
         "mainframe_vault",
         "modular_rack",
         "storymask",
+        "dark_nebula",
+        "dark_vortex",
     ):
         return slice_midi_notes_for_segment(midi_analysis, start_time, duration)
     return None
@@ -425,6 +427,16 @@ def _run_main():
         CutScheduler.ensure_unique_blender_fx(project_timeline, seed=master_seed)
         if not any("wireframe_flash" in s for s in project_timeline):
             CutScheduler.schedule_wireframe_flashes(project_timeline, midi_analysis=midi_analysis, loud_peaks=loud_peaks, fps=args.fps, seed=master_seed)
+        # Quantize segment boundaries cumulatively to args.fps to prevent per-cut A/V drift
+        _cum_frames = 0
+        for _seg in project_timeline:
+            _target_end = float(_seg.get("start_time", 0.0)) + float(_seg.get("duration", 0.5))
+            _target_cum = max(_cum_frames + 1, int(round(_target_end * args.fps)))
+            _seg_frames = _target_cum - _cum_frames
+            _seg["start_time"] = _cum_frames / float(args.fps)
+            _seg["duration"] = _seg_frames / float(args.fps)
+            _cum_frames = _target_cum
+
         print(f"[*] Rendering {len(project_timeline)} unique 3D timeline segments from project file...")
         for seg_i, seg in enumerate(project_timeline):
             if args.preview and seg["start_time"] >= args.preview:

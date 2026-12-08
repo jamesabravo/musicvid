@@ -93,13 +93,16 @@ class CutScheduler:
         chosen_seg_indices = set(self.rng.sample(range(n_segs), k=max_fx_count))
 
         timeline = []
+        cum_frame = 0
         for i in range(len(points) - 1):
-            start_frame = int(round(points[i] * self.fps))
-            end_frame = int(round(points[i + 1] * self.fps))
-            seg_frames = max(15, end_frame - start_frame)
-            t_start = round(start_frame / self.fps, 3)
-            t_end = round((start_frame + seg_frames) / self.fps, 3)
-            seg_dur = round(seg_frames / self.fps, 3)
+            start_frame = cum_frame
+            target_end_frame = int(round(points[i + 1] * self.fps))
+            seg_frames = max(15, target_end_frame - start_frame)
+            end_frame = start_frame + seg_frames
+            cum_frame = end_frame
+            t_start = start_frame / float(self.fps)
+            t_end = end_frame / float(self.fps)
+            seg_dur = seg_frames / float(self.fps)
 
             orig_pt = points[i]
             section_label = marker_map.get(orig_pt, "")
@@ -117,7 +120,7 @@ class CutScheduler:
             unique_clip_index = i + 1
             assigned_theme = self.themes[i % len(self.themes)]
             # Segments with the starfield warp acceleration clip, backrooms VHS, doom, op_art, or EEVEE neon themes explicitly use bloom_glare FX
-            is_warp_clip = (assigned_theme in ("starfield_warp", "backrooms", "doom", "op_art", "wipeout_circuit", "glider_recon", "mainframe_vault", "modular_rack")) or (assigned_theme == "space" and (unique_clip_index % 6 == 5))
+            is_warp_clip = (assigned_theme in ("starfield_warp", "dark_nebula", "dark_vortex", "backrooms", "doom", "op_art", "wipeout_circuit", "glider_recon", "mainframe_vault", "modular_rack")) or (assigned_theme == "space" and (unique_clip_index % 6 == 5))
             if is_warp_clip:
                 assigned_blender_fx = "bloom_glare"
                 if "bloom_glare" in fx_candidates:

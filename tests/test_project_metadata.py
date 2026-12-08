@@ -174,6 +174,22 @@ class TestProjectMetadataPersistence(unittest.TestCase):
 
             self.assertEqual(args.overlay_style, "curved_visor")
 
+    def test_cut_scheduler_cumulative_frame_sync(self):
+        """Verifies CutScheduler locks segment boundaries cumulatively to 1/fps without drift."""
+        from src.cut_scheduler import CutScheduler
+
+        # 50 non-integer cut points at 15 fps (~300s total)
+        cuts = [i * 6.043 for i in range(1, 50)]
+        total_dur = 302.15
+        sched = CutScheduler(["space"], cuts, total_dur, seed=7, fps=15)
+        tl = sched.generate_timeline()
+
+        self.assertGreater(len(tl), 10)
+        for idx in range(len(tl) - 1):
+            self.assertAlmostEqual(tl[idx]["end_time"], tl[idx + 1]["start_time"], places=9)
+            self.assertAlmostEqual(tl[idx]["end_time"] - tl[idx]["start_time"], tl[idx]["duration"], places=9)
+        self.assertAlmostEqual(tl[-1]["end_time"], total_dur, delta=1.0 / 15.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -258,6 +258,37 @@ class TestBlenderModularRefactor(unittest.TestCase):
                 self.assertIn("scene.render.film_transparent = True", script)
                 self.assertIn("_forced_space_mode = 1", script)
 
+    def test_dark_nebula_and_dark_vortex_themes(self):
+        """Verifies dark_nebula and dark_vortex resolve cleanly as standalone and storymask background themes."""
+        from src.blender.registry import resolve_fx_mode
+        from src.story import resolve_background_theme
+        from src.video_source import slugify
+
+        for canonical, alias in (("dark_nebula", "witch_space"), ("dark_vortex", "eclipse_vortex")):
+            self.assertEqual(resolve_scene_type(canonical)[0], canonical)
+            self.assertEqual(resolve_scene_type(alias)[0], canonical)
+            self.assertEqual(slugify(canonical), canonical)
+            self.assertEqual(slugify(alias), canonical)
+            self.assertEqual(resolve_fx_mode(canonical, 1, "none"), "bloom_glare")
+            self.assertEqual(resolve_background_theme(f"theme:{canonical}", None), canonical)
+            self.assertEqual(resolve_background_theme(None, canonical), canonical)
+
+            script = build_scene_script(
+                theme_name=canonical,
+                clip_index=1,
+                width=640,
+                height=360,
+                fps=15,
+                duration=6.0,
+                frames_dir="/tmp",
+                blender_fx="none",
+                seed=42,
+                midi_notes=[(1.8, 2.0, 0, 120, 36, 0), (4.1, 4.3, 0, 115, 38, 0)],
+            )
+            ast.parse(script)
+            self.assertIn("AgX - Punchy", script)
+            self.assertIn("surface_render_method = 'BLENDED'", script)
+
 
 if __name__ == "__main__":
     unittest.main()

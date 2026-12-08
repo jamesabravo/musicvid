@@ -26,12 +26,13 @@ from .themes import (
     modular_rack,
     storymask,
     twist_tunnel,
+    dark_nebula,
+    dark_vortex,
 )
 
 THEME_GENERATORS = {
     "space": space.generate_scene,
     "planets": space.generate_scene,
-    "planet_flyby": space.generate_scene,
     "spaceships": space.generate_scene,
     "starfield_warp": space.generate_scene,
     "trippy": trippy.generate_scene,
@@ -52,6 +53,8 @@ THEME_GENERATORS = {
     "modular_rack": modular_rack.generate_scene,
     "storymask": storymask.generate_scene,
     "twist_tunnel": twist_tunnel.generate_scene,
+    "dark_nebula": dark_nebula.generate_scene,
+    "dark_vortex": dark_vortex.generate_scene,
 }
 
 
@@ -74,6 +77,10 @@ def resolve_scene_type(theme_name: str) -> tuple[str, list[str]]:
         scene_type = "modular_rack"
     elif any(k in tn for k in ("op_art", "opart", "grid_tunnel", "insanity", "geometry_insanity", "bw_grid", "optical", "grid")):
         scene_type = "op_art"
+    elif any(k in tn for k in ("dark_nebula", "storm_nebula", "thunder_nebula", "witch_space")):
+        scene_type = "dark_nebula"
+    elif any(k in tn for k in ("dark_vortex", "eclipse_vortex", "black_hole", "event_horizon", "dark_wormhole")):
+        scene_type = "dark_vortex"
     elif any(k in tn for k in ("twist_tunnel", "twisty", "twist", "neon_tunnel", "tunnel", "serpent", "pipe_dream")):
         scene_type = "twist_tunnel"
     elif any(k in tn for k in ("spectrum_city", "cityscape", "monolith", "megalopolis", "equalizer_city")):
@@ -98,8 +105,6 @@ def resolve_scene_type(theme_name: str) -> tuple[str, list[str]]:
         scene_type = "spaceships"
     elif "warp" in tn or "starfield" in tn or "hyperspace" in tn:
         scene_type = "starfield_warp"
-    elif any(k in tn for k in ("planet_flyby", "planets_flyby", "planet_pass")):
-        scene_type = "planet_flyby"
     elif any(k in tn for k in ("planet", "planets", "cosmic_planets")):
         scene_type = "planets"
     else:
@@ -111,7 +116,7 @@ def resolve_scene_type(theme_name: str) -> tuple[str, list[str]]:
 def resolve_fx_mode(scene_type: str, clip_index: int, blender_fx: str = "none") -> str:
     """Assigns bloom_glare FX defaults for warp/spaceships and procedural themes."""
     fx_mode = str(blender_fx or "none").lower()
-    if (scene_type in ("backrooms", "doom", "op_art", "trippy", "synthwave", "vector_arcade", "prismatic", "quantum", "starfield_warp", "planet_flyby", "spectrum_city", "note_highway", "wipeout_circuit", "glider_recon", "mainframe_vault", "modular_rack", "storymask", "twist_tunnel") or
+    if (scene_type in ("backrooms", "doom", "op_art", "trippy", "synthwave", "vector_arcade", "prismatic", "quantum", "starfield_warp", "spectrum_city", "note_highway", "wipeout_circuit", "glider_recon", "mainframe_vault", "modular_rack", "storymask", "twist_tunnel", "dark_nebula", "dark_vortex") or
         (scene_type == "space" and (clip_index % 9 == 5)) or
         (scene_type == "spaceships" and (clip_index % 3 == 1)) or
         (scene_type == "space" and (clip_index % 9 == 7))):
