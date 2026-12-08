@@ -168,7 +168,7 @@ if scene_type in ("backrooms", "doom", "storymask"):
 # Half of the renders are 100% full solid 3D renders lit by 1 or 2 simulated Sun light sources (unless pure starfield warp)
 # doom, backrooms, turntable, and dedicated EEVEE themes manage their own lighting rigs
 _custom_lit_themes = ("doom", "backrooms", "turntable", "wipeout_circuit", "glider_recon", "mainframe_vault", "modular_rack", "storymask", "twist_tunnel")
-is_full_solid_clip = (clip_idx % 2 == 0) and not is_starfield_warp and scene_type not in _custom_lit_themes
+is_full_solid_clip = (clip_idx % 2 == 0) and not is_starfield_warp and scene_type not in _custom_lit_themes and scene_type != "planet_flyby"
 num_suns = 1 if (clip_idx % 4 == 0) else 2
 
 # Add Camera Rig (with TRACK_TO constraint) & Child Camera Lens (for forward-axis roll on flythroughs)
