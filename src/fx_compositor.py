@@ -2427,8 +2427,13 @@ class FxCompositor:
 
             overlay_style = kwargs.get("overlay_style")
             if not overlay_style:
-                overlay_style = cfg.get("overlays", {}).get("style", "corners")
+                cfg_style = cfg.get("overlays", {}).get("style", "corners")
+                overlay_style = "none" if cfg_style is None else cfg_style
             overlay_style = str(overlay_style).lower()
+            if overlay_style in ("none", "off", "clean"):
+                overlay_style = "none"
+                enable_hud = False
+                enable_visualizer = False
             is_cinematic = (overlay_style in ("cinematic_letterbox", "letterbox", "cinema", "cinematic"))
             bar_h = max(24, (int(self.height * 0.115) // 2) * 2) if is_cinematic else 0
 

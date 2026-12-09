@@ -87,7 +87,7 @@ effects:
 # All text overlays support replaceable tags (e.g. __COORDS__, __RANGE__, __TARGET__, etc.)
 # which are populated with realtime flight and telemetry data.
 overlays:
-  style: "cinematic_letterbox"     # Options: cinematic_letterbox (clean anamorphic letterbox), corners, curved_visor
+  style: "cinematic_letterbox"     # Options: cinematic_letterbox (clean anamorphic letterbox), corners, curved_visor, none (no borders, HUD, or visualizers)
   bottom_bar: "cycle"              # Options: cycle (rotates waveform, spectrum, piano_roll, musical_score, stereo_vu), or a single mode
   # Planetary Orbital Intercept Telemetry HUD (Corner Box)
   planet_orbital:

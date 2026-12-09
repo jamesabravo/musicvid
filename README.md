@@ -424,7 +424,7 @@ scenes:
 | `-noglitch` | Disable snare drum RGB chromatic glitch effect | Enabled |
 | `-noflash` | Disable loudness peak and drop brightness flashes | Enabled |
 | `-nohud` | Disable on-screen telemetry HUD overlays | Enabled |
-| `-overlay-style <style>` | Overlay layout style: `cinematic_letterbox` (or `cinema` - clean text-free widescreen borders with blurred scrolling story artwork), `curved_visor` (pilot cockpit visor HUD), or `corners` (classic 4-corner HUD) | `cinematic_letterbox` |
+| `-overlay-style <style>` | Overlay layout style: `cinematic_letterbox` (or `cinema` - clean text-free widescreen borders with blurred scrolling story artwork), `curved_visor` (pilot cockpit visor HUD), `corners` (classic 4-corner HUD), or `none` (no borders, HUD, or visualizers) | `cinematic_letterbox` |
 | `-bottom-bar <mode>` | Bottom letterbox visualizer: `cycle` (rotates waveform, FFT spectrum bars, horizontal MIDI piano roll, scrolling musical score, and stereo LED/VU meters across cuts) or lock to one mode | `cycle` |
 
 ---

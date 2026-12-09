@@ -11,7 +11,11 @@ from .bottom_visualizers import normalize_bottom_bar_mode
 
 def normalize_overlay_style(style):
     """Normalizes CLI or config overlay style aliases to canonical names."""
+    if style is None:
+        return "none"
     os_lower = str(style).lower()
+    if os_lower in ("none", "off", "clean"):
+        return "none"
     if os_lower in ("cinematic_letterbox", "letterbox", "cinema", "cinematic"):
         return "cinematic_letterbox"
     if os_lower in ("curved_visor", "visor"):
@@ -169,8 +173,8 @@ def parse_args(argv=None):
         "-overlay-layout", "--overlay-layout",
         dest="overlay_style",
         default=None,
-        choices=["corners", "curved_visor", "cinematic_letterbox", "letterbox", "cinema", "cinematic"],
-        help="Overlay layout style: 'corners' (classic 4-corner HUD), 'curved_visor' (pilot helmet curved visor HUD), or 'cinematic_letterbox' (anamorphic cinema letterbox bars with telemetry outside 3D art)",
+        choices=["none", "corners", "curved_visor", "cinematic_letterbox", "letterbox", "cinema", "cinematic"],
+        help="Overlay layout style: 'none' (no letterbox borders, HUD, or visualizers), 'corners' (classic 4-corner HUD), 'curved_visor' (pilot helmet curved visor HUD), or 'cinematic_letterbox' (anamorphic cinema letterbox bars with telemetry outside 3D art)",
     )
     parser.add_argument(
         "-bottom-bar", "--bottom-bar",
@@ -326,7 +330,8 @@ def parse_args(argv=None):
 
     args.overlay_style_explicit = args.overlay_style is not None
     if args.overlay_style is None:
-        args.overlay_style = str(cfg.get("overlays", {}).get("style", "corners"))
+        cfg_style = cfg.get("overlays", {}).get("style", "corners")
+        args.overlay_style = "none" if cfg_style is None else str(cfg_style)
 
     args.overlay_style = normalize_overlay_style(args.overlay_style)
 
